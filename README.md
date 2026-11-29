@@ -1,79 +1,133 @@
-# LoL Counter Coach (Hextech AI Guide)
+# LoL Counter Coach（ローカル専用・かんたん起動版）
 
-An AI-powered League of Legends Matchup & Counter Coach built with Google Agent Development Kit (ADK), Gemini on Vertex AI, A2UI rich surface cards, and Google Cloud Agent Runtime.
-
-![LoL Counter Coach Demo](./demo.gif)
-
----
-
-## 🌟 Overview
-
-**LoL Counter Coach** helps League of Legends players counter opponent champions, optimize lane matchups, and execute high-level pro/ex-pro strategies. It intelligently resolves Japanese Katakana champion names (with typo and Hiragana fuzzy matching), displays live Riot Games patch stats, generates custom champion avatars, and remembers player champion pools across sessions.
+自分のパソコン上で動く、**League of Legends 専用のカウンター＆マッチアップ支援アプリ**です。
+**面倒な事前インストールやコマンド入力は不要**で、ダウンロードしてファイルをダブルクリックするだけで始められます。
 
 ---
 
-## 🛠️ Implemented Features & Google Cloud Integrations
+## このアプリでできること
 
-Based on the codebase in `app/` and `agents-cli-manifest.yaml`, the project incorporates the following wired-up tools and services:
-
-* **Google Agent Development Kit (ADK) & Gemini**: Core agent logic implemented in Python using ADK (`google.adk`) with `gemini-flash-latest` on Vertex AI.
-* **A2UI (Agent-to-User Interface)**: Native rich card UI rendering using `A2uiSchemaManager` (v0.8) and `BasicCatalog`. Outputs structured display cards for recommended counters, hard counter warnings ("絶対出してはいけない相手"), and pro strategy tips.
-* **Vertex AI Memory Bank**: Cross-session long-term memory integration using `PreloadMemoryTool` and `add_session_to_memory` callback. Automatically remembers player main champions and role preferences.
-* **Cloud Firestore**: Matchup data persistence in the `matchups` Firestore collection via `get_matchup_info` and `add_or_update_matchup` tools.
-* **Vertex AI Image Generation (`gemini-3.1-flash-lite-image`) & Cloud Storage**: Generates custom anime-style champion avatar images (`generate_champion_avatar`) and hosts them on a public Google Cloud Storage bucket.
-* **Agent Engine Sandbox Code Executor**: Runs isolated Python calculations (`AgentEngineSandboxCodeExecutor`) for stat scaling, gold efficiency, and damage calculations.
-* **Riot Games Data Dragon API**: Live patch version and base stats lookup (`get_champion_live_stats`) fetching real-time HP, Armor, MR, Attack Range, and Move Speed.
-* **Katakana & Typo Fuzzy Matching**: Comprehensive Japanese Katakana/Hiragana champion name normalization (`resolve_champion_name`) supporting spelling variations (`ヤスオ`, `ゼド`, `カタリナ`, `ルシアン`, `カイサ`, `ヴェルコズ`).
+- **AI料金なし（0トークン）でサクサク確認**
+  - ロール別（TOP / JG / MID / BOT / SUP）に **自分の持ちチャンプ** と **定番の対面** を登録してワンクリック切替
+  - 相手を選ぶだけで、対策ピック・NGピック・**最新パッチの Q/W/E/R クールダウンと射程**・自分の持ちチャンプとの相性を即表示
+  - 自分の持ちチャンプをクリックすると、対面との **1v1 ステータス＆CD比較** を自動表示
+- **必要な時だけ AI に個別相談（トークン節約設計）**
+  - 「敵ジャングルがリーシンの時の序盤の動きは？」のような個別相談だけ Gemini AI を呼び出します
+  - 未登録の相手や相談結果は自動でローカル保存されるため、同じ内容で何度もトークンを消費しません
+- **最新パッチへの自動追従**
+  - 新パッチが出ると自動で検知し、ステータスやスキルCDが変わったチャンピオンをお知らせします
 
 ---
 
-## 🚀 Setup & Local Execution
+## はじめ方（3ステップ）
 
-### Prerequisites
-- Python 3.12+
-- `uv` package manager
-- `gcloud` CLI authenticated with Google Cloud
+### ステップ 1：ダウンロードする
+1. このページ右上の緑色の **`<> Code`** ボタンを押し、**`Download ZIP`** をクリックします。
+2. ダウンロードされた ZIP ファイルをダブルクリックして解凍し、好きな場所（デスクトップや書類フォルダなど）に置きます。
 
-### 1. Install Dependencies
+### ステップ 2：起動する（初回は自動で準備されます）
+
+解凍したフォルダの中にある、お使いのパソコン用のファイルを **ダブルクリック** するだけです。
+
+- **Mac の場合**: `start_coach.command` をダブルクリック
+- **Windows の場合**: `start_coach.bat` をダブルクリック
+
+> [!TIP]
+> **初回起動だけ 1〜2 分ほどかかります**（必要なツールと Python 環境を自動で準備します）。
+> 準備が終わると自動でブラウザが開き、アプリ画面が表示されます。2回目以降は数秒で開きます。
+
+<details>
+<summary>⚠️ もし「開けません」「パソコンが保護されました」と警告が出た場合</summary>
+
+- **Mac の場合**:
+  1. `start_coach.command` を **右クリック（または control + クリック）→「開く」** を選びます。
+  2. もし「アクセス権がありません」と出た場合は、ターミナルを開いて `chmod +x `（最後に半角スペース）と打ってから `start_coach.command` をドラッグ＆ドロップして Enter を押し、もう一度ダブルクリックしてください。
+- **Windows の場合**:
+  - 青い警告画面が出たら **「詳細情報」→「実行」** をクリックします。
+
+</details>
+
+### ステップ 3：使い終わったら停止する
+- ブラウザ画面右上の **「`⏻ 停止`」** ボタンをクリックするだけで終了できます。
+- フォルダ内の `stop_coach.command`（Mac）または `stop_coach.bat`（Windows）をダブルクリックしても停止できます。
+  - Mac では起動と停止を1つで切り替えられる `toggle_coach.command` も使えます。
+
+---
+
+## かんたんな使い方
+
+### 1. APIキーなしでもすぐ使える（0トークン機能）
+起動直後から、以下はすべて無料・登録不要で使えます：
+1. 上部の **`TOP / JG / MID / BOT / SUP`** タブで自分のロールを選ぶ
+2. 検索ボックスでチャンピオンを探し、**「＋ 持ちチャンプに追加」** で自分のピックプールを登録
+3. **「定番の対面」** のチャンピオンをクリック（または「＋ プールから」で自分の持ちチャンプを対面選択）
+4. 持ちチャンプをクリックすると **1v1 の基礎ステータス・CD比較** が表示されます
+5. 画面右上の **「⚙️ 設定」** からテーマ（ダーク / ブルー / ライト）・文字サイズ・上部表示サイズも変更できます
+
+### 2. AI 個別相談を使いたい場合（任意・無料枠あり）
+未登録チャンピオンの対策生成や、敵JG込みの細かい立ち回り相談をしたい場合だけ、Gemini の API キーを設定します。
+
+1. [Google AI Studio（APIキー発行ページ）](https://aistudio.google.com/apikey) を開き、Google アカウントでログインして **「APIキーを作成」** を押してコピーします。
+2. このアプリ画面右上の **「⚙️ 設定」** を開きます。
+3. **「🔑 APIトークン（キー）の登録・切替・削除」** に好きな名前（例：`メイン用`）とコピーしたキーを貼り付け、**「＋ 登録して切替」** を押します。
+
+※ 登録したキーはご自身のパソコン内（`data/lol_coach.db`）にのみ保存され、外部に共有されることはありません。設定画面からいつでも切替・削除・一時オフ（0トークン専用）にできます。
+
+---
+
+## よくある質問（Q&A）
+
+- **Q. 自分の登録データや API キーはどこに保存されますか？**
+  - すべて解凍したフォルダ内の `data/` フォルダに保存されます（`.gitignore` 対象のため Git にアップロードされることもありません）。
+- **Q. パッチが変わったら古い情報のままになりますか？**
+  - 自動で最新パッチをチェックし、古いデータには警告バッジ、数値変更があったチャンピオンには「⚡ バランス変更あり」を表示します。必要なチャンピオンだけ **「🔄 最新パッチで再分析」** で更新できます。
+- **Q. 毎回フォルダを開くのが面倒です**
+  - `start_coach.command`（Mac）や `start_coach.bat`（Windows）のショートカット（エイリアス）をデスクトップや Dock に置いておくと、ワンクリックで起動できます。
+
+---
+
+<details>
+<summary>🛠️ 開発者向け情報（構成・テスト・CLIコマンド）</summary>
+
+### コマンドラインからの操作
 ```bash
-# In the project root (lol-counter-coach)
+# 依存関係インストール（テストツール含む）
 uv sync
+
+# 起動・停止（バックグラウンド）
+./scripts/coach_ctl.sh start
+./scripts/coach_ctl.sh stop
+./scripts/coach_ctl.sh status
+
+# フォアグラウンド起動
+uv run python -m app.server
+
+# テスト実行
+uv run pytest -v
 ```
 
-### 2. Set Environment Variables
-```bash
-export AGENT_ENGINE_RESOURCE_NAME="projects/<PROJECT_NUMBER>/locations/us-central1/reasoningEngines/<REASONING_ENGINE_ID>"
-export AGENT_DIRECTORY="app"
-export PORT=8080
+### ディレクトリ構成
+```text
+app/
+├── config.py                # 環境変数・SQLiteパス・キャッシュTTL・モデル設定
+├── models.py                # Pydanticデータモデル定義
+├── server.py                # FastAPIサーバー（REST API + 静的UI配信）
+├── data/                    # 【0トークン】情報取得・正規化・永続化
+│   ├── champion_resolver.py # カタカナ・ひらがな・略称・誤字の正規化と抽出
+│   ├── ddragon.py           # Data Dragon取得・ディスクキャッシュ・パッチ差分検知
+│   ├── seed_matchups.py     # 初期マッチアップ・ロール別デフォルト定義
+│   └── store.py             # SQLite永続化（matchups / profile / api_keys / cache / usage）
+└── coach/                   # 【ハイブリッド中核】定型分析 + 最小トークンAI
+    ├── analyzer.py          # 鮮度判定・持ちチャンプ突合・1v1比較・文脈圧縮
+    ├── prompts.py           # 最小トークン向け高密度プロンプト
+    ├── ai_service.py        # google-genai SDK 直接呼び出し（Structured Output）
+    └── router.py            # 定型0トークン / キャッシュ / AI呼び出しの振り分け
+
+frontend/static/
+├── index.html               # マークアップ
+├── styles.css               # テーマ（Hextech / DeepBlue / Light）・レスポンシブCSS
+├── renderer.js              # 構造化レスポンスのカード・スキル表・1v1比較描画
+└── app.js                   # ロール別ピックプール・設定・API通信コントローラー
 ```
 
-### 3. Run Local Frontend Proxy
-```bash
-cd frontend
-uv run python main.py
-```
-Open a browser and navigate to port `8080` on your local host to access the Hextech Chat UI.
-
----
-
-## ☁️ Deployment Instructions
-
-### Deploy Agent Runtime Reasoning Engine
-```bash
-agents-cli deploy \
-  --project <GCP_PROJECT_ID> \
-  --region us-central1 \
-  --update-env-vars GOOGLE_GENAI_USE_VERTEXAI=true \
-  --no-confirm-project
-```
-
-### Deploy Frontend to Cloud Run
-```bash
-cd frontend
-gcloud run deploy frontend \
-  --source . \
-  --region us-central1 \
-  --allow-unauthenticated \
-  --set-env-vars AGENT_ENGINE_RESOURCE_NAME="<AGENT_ENGINE_RESOURCE_NAME>",AGENT_DIRECTORY="app" \
-  --project <GCP_PROJECT_ID>
-```
+</details>
