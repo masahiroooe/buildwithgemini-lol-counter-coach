@@ -1,0 +1,7 @@
+# Windows batch & PowerShell scripts must use CRLF line endings
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+
+# macOS / Linux shell scripts must use LF line endings
+*.sh text eol=lf
+*.command text eol=lf
