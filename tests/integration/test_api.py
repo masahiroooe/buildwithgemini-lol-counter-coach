@@ -290,6 +290,7 @@ def test_draft_endpoints_and_static_editor_assets(tmp_path: Path) -> None:
 
     # 別ウィンドウ用静的アセットが配信されること
     assert client.get("/draft.html").status_code == 200
+    assert client.get("/draft.css").status_code == 200
     assert client.get("/draft.js").status_code == 200
 
     # 初期取得

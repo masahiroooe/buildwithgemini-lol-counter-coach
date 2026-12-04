@@ -3,7 +3,13 @@
  * ロール別ピックプール・定番対面の切替/設定/選択と、0トークン優先API通信を管理する。
  */
 
-import { apiJson } from "/api.js?v=0.6.0";
+import {
+  ROLES,
+  SYNC_CHANNEL_NAME,
+  UI_STORAGE_KEY,
+  apiJson,
+  getChampionSummaryFromMap,
+} from "/api.js?v=0.9.0";
 import {
   appendLoadingMessage,
   appendUserMessage,
@@ -11,11 +17,8 @@ import {
   renderAnalysisCards,
   renderChampionHero,
   renderCoachMessage,
-} from "/renderer.js?v=0.6.0";
+} from "/renderer.js?v=0.9.0";
 
-const UI_STORAGE_KEY = "lol_coach_ui_settings_v1";
-const SYNC_CHANNEL_NAME = "lol_coach_sync";
-const ROLES = ["TOP", "JG", "MID", "BOT", "SUP"];
 const syncChannel =
   typeof BroadcastChannel !== "undefined" ? new BroadcastChannel(SYNC_CHANNEL_NAME) : null;
 
@@ -130,15 +133,7 @@ const dom = {
 };
 
 function getChampionSummary(cid) {
-  const key = String(cid || "").toLowerCase();
-  return (
-    state.championMap.get(key) || {
-      id: key,
-      ddragon_id: key.charAt(0).toUpperCase() + key.slice(1),
-      name_ja: key,
-      icon_url: `https://ddragon.leagueoflegends.com/cdn/${state.latestPatch || "16.19.1"}/img/champion/${key.charAt(0).toUpperCase() + key.slice(1)}.png`,
-    }
-  );
+  return getChampionSummaryFromMap(state.championMap, cid, state.latestPatch);
 }
 
 function findChampionByInput(raw) {
@@ -537,7 +532,7 @@ function openDraftWindow() {
   window.open(
     "/draft.html",
     "lol_draft_editor",
-    "width=1280,height=900,resizable=yes,scrollbars=yes"
+    "width=1480,height=900,resizable=yes,scrollbars=yes"
   );
 }
 

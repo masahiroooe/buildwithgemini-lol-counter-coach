@@ -1,6 +1,36 @@
 /**
- * ローカルFastAPIサーバーとの共通通信ユーティリティ（統一エラー解析ラッパー）。
+ * ローカルFastAPIサーバーとの共通通信・UI共有ユーティリティ。
  */
+
+export const UI_STORAGE_KEY = "lol_coach_ui_settings_v1";
+export const SYNC_CHANNEL_NAME = "lol_coach_sync";
+export const ROLES = ["TOP", "JG", "MID", "BOT", "SUP"];
+
+export function getChampionSummaryFromMap(championMap, cid, latestPatch = "16.19.1") {
+  const key = String(cid || "").toLowerCase();
+  return (
+    championMap.get(key) || {
+      id: key,
+      ddragon_id: key.charAt(0).toUpperCase() + key.slice(1),
+      name_ja: key,
+      roles: [],
+      icon_url: `https://ddragon.leagueoflegends.com/cdn/${latestPatch || "16.19.1"}/img/champion/${key.charAt(0).toUpperCase() + key.slice(1)}.png`,
+    }
+  );
+}
+
+export function applyStoredUiTheme() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(UI_STORAGE_KEY) || "null");
+    if (raw) {
+      document.documentElement.dataset.theme = raw.theme || "hextech";
+      document.documentElement.dataset.density = raw.density || "comfortable";
+      document.documentElement.dataset.font = raw.font_size || "md";
+    }
+  } catch {
+    // ストレージ無効環境は無視
+  }
+}
 
 export class ApiError extends Error {
   constructor(message, { code = "unknown", retryable = true, status = 0 } = {}) {
