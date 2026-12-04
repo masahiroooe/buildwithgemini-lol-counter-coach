@@ -54,8 +54,8 @@ class GeminiCoachService:
             self._client = None
             self._client_key = None
             raise AIUnavailableError(
-                "有効なAPIトークン（キー）が設定されていないためAI分析を実行できません。"
-                "ヘッダーの「⚙️ 設定」からAPIトークンを登録・選択してください（0トークン機能はそのまま利用可能です）。"
+                "有効な Gemini APIキー が設定されていないためAI分析を実行できません。"
+                "ヘッダーの「⚙️ 設定」からAPIキーを追加・切替してください（0トークン機能はそのまま利用可能です）。"
             )
         if self._client is not None and self._client_key == api_key:
             return self._client
@@ -100,23 +100,26 @@ class GeminiCoachService:
                 contents=user_prompt,
                 config=types.GenerateContentConfig(**config_kwargs),
             )
-        except Exception:
+        except Exception as first_exc:
             if not use_web_search:
-                raise
+                raise self._wrap_api_error(first_exc) from first_exc
             # 一部モデル/エンドポイントで Google Search + JSON Schema 併用が非対応の場合のフォールバック
             schema_hint = json.dumps(schema.model_json_schema(), ensure_ascii=False)
             fallback_prompt = (
                 f"{user_prompt}\n\n以下のJSONスキーマに厳密に従う単一のJSONオブジェクトのみを出力せよ:\n{schema_hint}"
             )
-            response = client.models.generate_content(
-                model=model_name,
-                contents=fallback_prompt,
-                config=types.GenerateContentConfig(
-                    system_instruction=system_prompt,
-                    temperature=0.2,
-                    tools=[types.Tool(google_search=types.GoogleSearch())],
-                ),
-            )
+            try:
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=fallback_prompt,
+                    config=types.GenerateContentConfig(
+                        system_instruction=system_prompt,
+                        temperature=0.2,
+                        tools=[types.Tool(google_search=types.GoogleSearch())],
+                    ),
+                )
+            except Exception as second_exc:
+                raise self._wrap_api_error(second_exc) from second_exc
 
         tokens = self._extract_tokens(response)
         self.store.record_token_usage(
@@ -134,8 +137,36 @@ class GeminiCoachService:
         raw_text = (getattr(response, "text", None) or "").strip()
         m = _JSON_BLOCK_RE.search(raw_text)
         if m:
-            return schema.model_validate_json(m.group(0)), tokens
-        raise RuntimeError(f"AIレスポンスの構造化パースに失敗しました: {raw_text[:200]}")
+            try:
+                return schema.model_validate_json(m.group(0)), tokens
+            except Exception as parse_exc:
+                raise AIUnavailableError(
+                    f"AIの応答形式を解析できませんでした。もう一度お試しください（詳細: {parse_exc}）"
+                ) from parse_exc
+        raise AIUnavailableError(
+            f"AIから有効な応答が得られませんでした（応答先頭: {raw_text[:120]}）"
+        )
+
+    @staticmethod
+    def _wrap_api_error(exc: Exception) -> AIUnavailableError:
+        """Gemini API 例外をユーザーが対処しやすい日本語メッセージへ変換する。"""
+        msg = str(exc)
+        low = msg.lower()
+        if "api_key_invalid" in low or "api key not valid" in low or "401" in low:
+            return AIUnavailableError(
+                "Gemini APIキー が無効です。「⚙️ 設定」から正しい APIキー を追加・切替してください。"
+            )
+        if "429" in low or "resource_exhausted" in low or "quota" in low:
+            return AIUnavailableError(
+                "Gemini API の利用上限（クォータ / レート制限）に達しました。少し待つか別キーへ切り替えてください。"
+            )
+        if "404" in low or "not_found" in low:
+            return AIUnavailableError(
+                f"指定モデルが利用できませんでした（詳細: {msg[:180]}）。"
+            )
+        return AIUnavailableError(
+            f"AI呼び出し中にエラーが発生しました（{type(exc).__name__}: {msg[:180]}）。"
+        )
 
     def generate_matchup(
         self,

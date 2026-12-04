@@ -153,3 +153,44 @@ def test_freshness_detects_missing_and_stale(tmp_path: Path) -> None:
     seed_info = evaluate_freshness(dd, "yasuo", yasuo)
     assert seed_info.status == "seed"
     assert seed_info.patch_gap == 2
+
+
+def test_chat_message_champion_overrides_selected_opponent(tmp_path: Path) -> None:
+    """左ペインでヤスオ選択中でも、チャットに「フェイ」と打ったらフェイ(hwei)を優先する。"""
+    dd = _offline_ddragon(tmp_path)
+    store = LocalStore(db_path=tmp_path / "coach.db")
+    ai = FakeAIService()
+    router = CoachRouter(ddragon=dd, store=store, ai_service=ai)
+
+    res = router.handle_coach_request(
+        CoachRequest(message="フェイ", opponent_id="yasuo", role="MID")
+    )
+    assert res.opponent is not None
+    assert res.opponent.id == "hwei"
+    assert res.mode == "ai_matchup_generated"
+    assert ai.matchup_calls == 1
+
+
+def test_ai_exception_returns_error_response_cleanly(tmp_path: Path) -> None:
+    """AI呼び出しが例外を投げても500クラッシュせずmode='error'で返る。"""
+
+    class BrokenAIService:
+        def generate_matchup(self, opponent, *, role_hint=None, use_web_search=False):
+            raise RuntimeError("401 API_KEY_INVALID")
+
+        def generate_custom_advice(self, **kwargs):
+            raise RuntimeError("429 RESOURCE_EXHAUSTED")
+
+    dd = _offline_ddragon(tmp_path)
+    store = LocalStore(db_path=tmp_path / "coach.db")
+    router = CoachRouter(ddragon=dd, store=store, ai_service=BrokenAIService())
+
+    res1 = router.handle_coach_request(CoachRequest(message="フェイ"))
+    assert res1.mode == "error"
+    assert "401" in res1.summary_text
+
+    res2 = router.handle_coach_request(
+        CoachRequest(message="敵JGリーシンの時の立ち回り", opponent_id="yasuo")
+    )
+    assert res2.mode == "error"
+    assert "429" in res2.summary_text

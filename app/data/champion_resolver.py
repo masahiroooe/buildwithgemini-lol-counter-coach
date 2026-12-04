@@ -49,11 +49,17 @@ BUILTIN_ALIASES: dict[str, str] = {
     "カサディン": "kassadin",
     "オレリオンソル": "aurelionsol",
     "asol": "aurelionsol",
+    "フェイ": "hwei",
+    "オーロラ": "aurora",
+    "メル": "mel",
+    "ナフィーリ": "naafiri",
     # Top
     "ダリウス": "darius",
     "ダリアス": "darius",
     "ガレン": "garen",
     "アートロックス": "aatrox",
+    "アンベッサ": "ambessa",
+    "カサンテ": "ksante",
     "パンテオン": "pantheon",
     "パンテ": "pantheon",
     "レネクトン": "renekton",
@@ -100,8 +106,11 @@ BUILTIN_ALIASES: dict[str, str] = {
     "ニダリー": "nidalee",
     "マスターイー": "masteryi",
     "yi": "masteryi",
+    "ブライアー": "briar",
     # Bot (ADC)
     "ジンクス": "jinx",
+    "スモルダー": "smolder",
+    "ユナラ": "yunara",
     "カイサ": "kaisa",
     "ルシアン": "lucian",
     "ヴェイン": "vayne",
@@ -138,6 +147,8 @@ BUILTIN_ALIASES: dict[str, str] = {
     "カルマ": "karma",
     "バード": "bard",
     "ブラウム": "braum",
+    "ミリオ": "milio",
+    "レナータ": "renata",
 }
 
 # オフライン時でも代表的なチャンピオンのData Dragon正規IDへ解決するための辞書

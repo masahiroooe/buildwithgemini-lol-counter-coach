@@ -41,6 +41,9 @@ export function renderChampionHero(overview, dom) {
     dom.statsInline.appendChild(el("span", "stat-tag", label));
   }
 
+  dom.btnRefresh.textContent = overview.matchup
+    ? "🔄 最新パッチで再分析 (AI)"
+    : "✨ AIで対策を作成";
   dom.btnRefresh.classList.remove("hidden");
   dom.btnEdit.classList.remove("hidden");
 
@@ -70,8 +73,14 @@ export function renderAnalysisCards(overview, container, handlers) {
   const matchupCard = el("div", "card");
   const titleRow = el("h4");
   titleRow.appendChild(el("span", "", `⚔️ 対 ${champion.name_ja} カウンターガイド`));
+  const SOURCE_LABELS = {
+    seed: "初期データ",
+    ai: "AI作成",
+    user: "手動編集",
+  };
   if (matchup) {
-    titleRow.appendChild(el("span", "stat-tag", `${matchup.lane} / ${matchup.source.toUpperCase()}`));
+    const srcLabel = SOURCE_LABELS[matchup.source] || matchup.source;
+    titleRow.appendChild(el("span", "stat-tag", `${matchup.lane} / ${srcLabel}`));
   }
   matchupCard.appendChild(titleRow);
 
@@ -108,17 +117,17 @@ export function renderAnalysisCards(overview, container, handlers) {
     const emptyMsg = el(
       "p",
       "body-text",
-      `${champion.name_ja} の対策データはまだローカルDBに未登録です。右上の「🔄 最新パッチで再分析 (AI)」で初回生成（以降は0トークンで保持）するか、「✏️ 手動編集」から直接登録できます。`
+      `${champion.name_ja} の対策データはまだ未作成です。右上の「✨ AIで対策を作成」（作成後は0トークンで保存・再利用）か、「✏️ 手動編集 (0トークン)」から直接登録できます。`
     );
     matchupCard.appendChild(emptyMsg);
   }
   container.appendChild(matchupCard);
 
-  // 2. 自分のロール別持ちチャンプ適合度カード（0トークン）
+  // 2. 自分のロール別持ちチャンプとの相性カード（0トークン）
   if (poolMatches && poolMatches.length > 0) {
     const poolCard = el("div", "card accent-cyan");
     poolCard.appendChild(
-      el("h4", "", `🛡️ 自分の ${activeRole} ピックプール適合度（0トークン判定）`)
+      el("h4", "", `🛡️ ${activeRole} 持ちチャンプとの相性（0トークン判定）`)
     );
     const grid = el("div", "pool-match-grid");
     for (const item of poolMatches) {
@@ -256,15 +265,15 @@ export function renderCoachMessage(wrap, res) {
   if (res.mode === "error") {
     meta.appendChild(el("span", "mode-badge err", "エラー"));
   } else if (res.used_ai) {
-    const tokLabel = `🤖 AI分析 (${res.tokens_used} tok)`;
+    const tokLabel = `🤖 AI分析（${res.tokens_used} トークン）`;
     meta.appendChild(el("span", "mode-badge ai", tokLabel));
     if (res.used_web_search) {
-      meta.appendChild(el("span", "mode-badge ai", "🌐 Web検索"));
+      meta.appendChild(el("span", "mode-badge ai", "🌐 最新メタ検索"));
     }
   } else if (res.cache_hit) {
-    meta.appendChild(el("span", "mode-badge zero", "⚡ 0トークン (キャッシュ)"));
+    meta.appendChild(el("span", "mode-badge zero", "⚡ 0トークン（保存履歴）"));
   } else {
-    meta.appendChild(el("span", "mode-badge zero", "⚡ 0トークン (ローカルDB)"));
+    meta.appendChild(el("span", "mode-badge zero", "⚡ 0トークン（保存データ）"));
   }
   wrap.appendChild(meta);
 

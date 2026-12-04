@@ -64,6 +64,7 @@ const dom = {
   statsInline: document.getElementById("hero-stats-inline"),
   btnRefresh: document.getElementById("btn-refresh-matchup"),
   btnEdit: document.getElementById("btn-edit-matchup"),
+  btnClearOpponent: document.getElementById("btn-clear-opponent"),
   diffBanner: document.getElementById("balance-diff-banner"),
   analysisContent: document.getElementById("analysis-content"),
   toggleWebSearch: document.getElementById("toggle-web-search"),
@@ -102,8 +103,6 @@ const dom = {
   tokenLabelInput: document.getElementById("token-label-input"),
   tokenKeyInput: document.getElementById("token-key-input"),
   tokenList: document.getElementById("token-list"),
-  btnTokenUseEnv: document.getElementById("btn-token-use-env"),
-  btnTokenDisable: document.getElementById("btn-token-disable"),
   tokenActionMsg: document.getElementById("token-action-msg"),
 };
 
@@ -112,9 +111,19 @@ async function apiJson(url, options = {}) {
     headers: { "Content-Type": "application/json", ...(options.headers || {}) },
     ...options,
   });
-  const data = await res.json();
+  const rawText = await res.text();
+  let data = null;
+  if (rawText) {
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      throw new Error(
+        `サーバー応答エラー (HTTP ${res.status}): ${rawText.slice(0, 140)}`
+      );
+    }
+  }
   if (!res.ok) {
-    throw new Error(data.detail || `HTTP ${res.status}`);
+    throw new Error((data && data.detail) || `HTTP ${res.status}`);
   }
   return data;
 }
@@ -154,7 +163,7 @@ function findChampionByInput(raw) {
 async function refreshUsage() {
   try {
     const usage = await apiJson("/api/usage");
-    dom.usageBadge.textContent = `本日: ${usage.today_tokens} tok / 累計: ${usage.total_tokens} tok`;
+    dom.usageBadge.textContent = `AI使用量: 本日 ${usage.today_tokens} / 累計 ${usage.total_tokens}`;
   } catch {
     // 取得失敗時は無視
   }
@@ -210,12 +219,36 @@ const PURPOSE_LABELS = {
 
 function renderTokenList(tokenData) {
   dom.tokenList.innerHTML = "";
-  dom.btnTokenUseEnv.classList.toggle(
-    "hidden",
-    !tokenData.env_key_available || tokenData.active_source === "env"
-  );
 
-  // .env にキーがある場合は参照用エントリとして先頭表示
+  // 1. 登録済みキー一覧
+  for (const item of tokenData.items) {
+    const row = el("div", `token-item${item.is_active ? " active" : ""}`);
+    const info = el("div", "token-item-info");
+    info.appendChild(el("strong", "", item.label));
+    info.appendChild(el("span", "token-mask", item.masked_key));
+    if (item.is_active) {
+      info.appendChild(el("span", "mode-badge zero", "使用中"));
+    }
+    row.appendChild(info);
+
+    const actions = el("div", "token-item-actions");
+    if (!item.is_active) {
+      const useBtn = el("button", "btn-outline", "切替");
+      useBtn.type = "button";
+      useBtn.addEventListener("click", () => activateSavedToken(item.id, item.label));
+      actions.appendChild(useBtn);
+    }
+    const delBtn = el("button", "btn-danger-ghost", "削除");
+    delBtn.type = "button";
+    delBtn.title = "この登録済みキーをDBから完全に削除します";
+    delBtn.addEventListener("click", () => deleteSavedToken(item.id, item.label));
+    actions.appendChild(delBtn);
+
+    row.appendChild(actions);
+    dom.tokenList.appendChild(row);
+  }
+
+  // 2. .env 環境変数キー（存在する場合）
   if (tokenData.env_key_available) {
     const isEnvActive = tokenData.active_source === "env";
     const row = el("div", `token-item${isEnvActive ? " active" : ""}`);
@@ -238,38 +271,26 @@ function renderTokenList(tokenData) {
     dom.tokenList.appendChild(row);
   }
 
-  if (tokenData.items.length === 0 && !tokenData.env_key_available) {
-    dom.tokenList.appendChild(
-      el("span", "kv-label", "登録済みのAPIトークンはありません（上のフォームから登録できます）")
-    );
-    return;
+  // 3. AIを使わない（0トークン専用・キー削除なし）モード
+  const isAiOff = tokenData.active_source === "none";
+  const offRow = el("div", `token-item${isAiOff ? " active" : ""}`);
+  const offInfo = el("div", "token-item-info");
+  offInfo.appendChild(el("strong", "", "⏸️ AIを使わない（0トークン専用）"));
+  offInfo.appendChild(el("span", "kv-label", "登録済みキーは保持したままAI通信を停止"));
+  if (isAiOff) {
+    offInfo.appendChild(el("span", "mode-badge zero", "現在の状態"));
   }
+  offRow.appendChild(offInfo);
 
-  for (const item of tokenData.items) {
-    const row = el("div", `token-item${item.is_active ? " active" : ""}`);
-    const info = el("div", "token-item-info");
-    info.appendChild(el("strong", "", item.label));
-    info.appendChild(el("span", "token-mask", item.masked_key));
-    if (item.is_active) {
-      info.appendChild(el("span", "mode-badge zero", "使用中"));
-    }
-    row.appendChild(info);
-
-    const actions = el("div", "token-item-actions");
-    if (!item.is_active) {
-      const useBtn = el("button", "btn-outline", "切替");
-      useBtn.type = "button";
-      useBtn.addEventListener("click", () => activateSavedToken(item.id, item.label));
-      actions.appendChild(useBtn);
-    }
-    const delBtn = el("button", "btn-danger-ghost", "削除");
-    delBtn.type = "button";
-    delBtn.addEventListener("click", () => deleteSavedToken(item.id, item.label));
-    actions.appendChild(delBtn);
-
-    row.appendChild(actions);
-    dom.tokenList.appendChild(row);
+  const offActions = el("div", "token-item-actions");
+  if (!isAiOff) {
+    const offBtn = el("button", "btn-ghost", "AIオフに切替");
+    offBtn.type = "button";
+    offBtn.addEventListener("click", () => switchTokenMode("none"));
+    offActions.appendChild(offBtn);
   }
+  offRow.appendChild(offActions);
+  dom.tokenList.appendChild(offRow);
 }
 
 async function activateSavedToken(keyId, label) {
@@ -308,7 +329,7 @@ async function switchTokenMode(mode) {
     await loadTokenStatus({ keepMessage: true });
     dom.tokenActionMsg.textContent =
       mode === "none"
-        ? "APIトークンを解除しました（0トークン専用モード）"
+        ? "AIオフ（0トークン専用）へ切り替えました（登録済みキーは保持されています）"
         : "環境変数 (.env) のキーへ切り替えました";
   } catch (err) {
     dom.tokenActionMsg.textContent = `変更エラー: ${err.message}`;
@@ -329,26 +350,26 @@ async function loadTokenStatus({ keepMessage = false } = {}) {
 
     dom.statusApiKey.textContent = st.ai_configured
       ? `✅ ${st.active_token_label} (${st.active_token_masked})`
-      : "⚠️ 未設定 / オフ（0トークン機能のみ）";
+      : "⏸️ AIオフ（0トークン専用）";
     dom.statusModel.textContent = st.model;
-    dom.statusTtl.textContent = `パッチ確認 ${st.patch_check_ttl_hours}時間 / AIキャッシュ ${st.ai_cache_ttl_days}日`;
-    dom.statusCounts.textContent = `対策DB ${st.matchup_count}体 / AIキャッシュ ${st.ai_cache_count}件`;
+    dom.statusTtl.textContent = `パッチ確認 ${st.patch_check_ttl_hours}時間ごと / AI回答保存 ${st.ai_cache_ttl_days}日間`;
+    dom.statusCounts.textContent = `対策データ ${st.matchup_count}体 / AI相談履歴 ${st.ai_cache_count}件`;
 
     const u = st.usage;
     dom.statusUsageSummary.textContent =
-      `本日: ${u.today_calls}回（${u.today_tokens} tok） / 累計: ${u.total_calls}回（${u.total_tokens} tok）`;
+      `本日: ${u.today_calls}回（${u.today_tokens} トークン） / 累計: ${u.total_calls}回（${u.total_tokens} トークン）`;
 
     dom.statusUsageBreakdown.innerHTML = "";
     const entries = Object.entries(u.by_purpose || {});
     if (entries.length === 0) {
       dom.statusUsageBreakdown.appendChild(
-        el("span", "kv-label", "まだAI呼び出し履歴はありません（すべて0トークンで動作中）")
+        el("span", "kv-label", "まだAI利用履歴はありません（すべて0トークンで動作中）")
       );
     } else {
       for (const [key, tokens] of entries) {
         const label = PURPOSE_LABELS[key] || key;
         dom.statusUsageBreakdown.appendChild(
-          el("span", "stat-tag", `${label}: ${tokens} tok`)
+          el("span", "stat-tag", `${label}: ${tokens} トークン`)
         );
       }
     }
@@ -415,7 +436,7 @@ function renderRoleDeck() {
 
     const asOpp = el("button", "chip-as-opp", "⚔");
     asOpp.type = "button";
-    asOpp.title = "このチャンプを対面として表示（定番対面にも登録）";
+    asOpp.title = "このチャンピオンを対面として表示（定番対面にも追加）";
     asOpp.addEventListener("click", async (ev) => {
       ev.stopPropagation();
       await selectPoolChampAsOpponent(cid);
@@ -424,7 +445,7 @@ function renderRoleDeck() {
 
     const rm = el("button", "chip-remove", "×");
     rm.type = "button";
-    rm.title = "このロールのプールから削除";
+    rm.title = "持ちチャンプから削除";
     rm.addEventListener("click", async (ev) => {
       ev.stopPropagation();
       await removeFromRoleList("role_pools", cid);
@@ -441,7 +462,7 @@ function renderRoleDeck() {
   dom.oppCount.textContent = `${opponents.length}体`;
   if (opponents.length === 0) {
     dom.opponentChips.appendChild(
-      el("span", "hero-subtitle", "未登録（検索して「＋ 定番対面に登録」で設定）")
+      el("span", "hero-subtitle", "未登録（検索して「＋ 定番対面に追加」で設定）")
     );
   }
   for (const cid of opponents) {
@@ -526,12 +547,12 @@ function renderPoolPickerMenu() {
 
   dom.poolPickerMenu.innerHTML = "";
   dom.poolPickerMenu.appendChild(
-    el("div", "pool-picker-header", `${role} のピックプールから対面を選択・登録`)
+    el("div", "pool-picker-header", `${role} の持ちチャンプから対面を選択・追加`)
   );
 
   if (pool.length === 0) {
     dom.poolPickerMenu.appendChild(
-      el("div", "pool-picker-header", "このロールの持ちチャンプはまだ未登録です")
+      el("div", "pool-picker-header", "このロールの持ちチャンプはまだありません")
     );
     return;
   }
@@ -547,7 +568,7 @@ function renderPoolPickerMenu() {
     btn.appendChild(img);
     btn.appendChild(el("span", "", info.name_ja));
     btn.appendChild(
-      el("span", "pool-picker-status", opponents.has(cid) ? "✓ 登録済・表示" : "＋ 登録して表示")
+      el("span", "pool-picker-status", opponents.has(cid) ? "✓ 追加済・表示" : "＋ 追加して表示")
     );
 
     btn.addEventListener("click", async () => {
@@ -563,7 +584,7 @@ function renderPoolPickerMenu() {
     const allBtn = el(
       "button",
       "pool-picker-all-btn",
-      `＋ 未登録 ${missingCount}体をまとめて定番対面へ追加`
+      `＋ 未追加 ${missingCount}体をまとめて定番対面へ追加`
     );
     allBtn.type = "button";
     allBtn.addEventListener("click", addAllPoolToOpponents);
@@ -609,15 +630,34 @@ async function removeFromRoleList(field, cid) {
   }
 }
 
+function clearSelectedOpponent() {
+  state.selectedOpponentId = null;
+  state.selectedMyChampionId = null;
+  state.currentOverview = null;
+  dom.hero.classList.add("hidden");
+  dom.diffBanner.classList.add("hidden");
+  dom.quickPrompts.classList.add("hidden");
+  dom.analysisContent.innerHTML = "";
+  const card = el("div", "empty-card");
+  card.appendChild(
+    document.createTextNode(
+      "⚔️ 上の「定番の対面」または検索からチャンピオンを選ぶと、対策・スキルCD・持ちチャンプ相性を "
+    )
+  );
+  card.appendChild(el("strong", "", "0トークン"));
+  card.appendChild(document.createTextNode(" で表示します。"));
+  dom.analysisContent.appendChild(card);
+  renderRoleDeck();
+}
+
 async function switchRole(newRole) {
   if (!state.profile || state.profile.active_role === newRole) return;
   state.selectedMyChampionId = null;
   await saveProfilePatch({ active_role: newRole });
-  const firstOpp = (state.profile.role_opponents[newRole] || [])[0];
-  if (firstOpp) {
-    await selectOpponent(firstOpp);
-  } else if (state.selectedOpponentId) {
+  if (state.selectedOpponentId) {
     await loadOverview(state.selectedOpponentId);
+  } else {
+    renderRoleDeck();
   }
 }
 
@@ -649,6 +689,8 @@ async function loadOverview(query) {
     );
     state.currentOverview = overview;
     state.selectedOpponentId = overview.champion.id;
+    dom.hero.classList.remove("hidden");
+    dom.quickPrompts.classList.remove("hidden");
     renderChampionHero(overview, dom);
     renderAnalysisCards(overview, dom.analysisContent, {
       onSelectMyChampion: (cid) => toggleMyChampion(cid),
@@ -854,7 +896,7 @@ function bindEvents() {
     toggleBtn.addEventListener("click", () => {
       const isWrapped = wrapEl.classList.toggle("wrapped");
       toggleBtn.classList.toggle("active", isWrapped);
-      toggleBtn.textContent = isWrapped ? "1行" : "展開";
+      toggleBtn.textContent = isWrapped ? "1行" : "全表示";
       requestAnimationFrame(() => updateStripOverflow(wrapEl, stripEl));
     });
   };
@@ -938,6 +980,7 @@ function bindEvents() {
 
   dom.btnRefresh.addEventListener("click", refreshCurrentMatchup);
   dom.btnEdit.addEventListener("click", openEditModal);
+  dom.btnClearOpponent.addEventListener("click", clearSelectedOpponent);
   dom.btnCloseModal.addEventListener("click", closeEditModal);
   dom.btnCancelModal.addEventListener("click", closeEditModal);
   dom.editForm.addEventListener("submit", saveManualMatchup);
@@ -994,16 +1037,16 @@ function bindEvents() {
   dom.btnPurgeCache.addEventListener("click", async () => {
     const res = await apiJson("/api/cache/purge", { method: "POST" });
     await loadTokenStatus();
-    dom.cacheActionMsg.textContent = `期限切れキャッシュを ${res.deleted} 件整理しました`;
+    dom.cacheActionMsg.textContent = `期限切れのAI回答履歴を ${res.deleted} 件整理しました`;
   });
 
   dom.btnClearCache.addEventListener("click", async () => {
     const res = await apiJson("/api/cache", { method: "DELETE" });
     await loadTokenStatus();
-    dom.cacheActionMsg.textContent = `AIキャッシュを全クリア（${res.deleted} 件削除）しました`;
+    dom.cacheActionMsg.textContent = `AI相談の履歴を ${res.deleted} 件消去しました（対策データはそのまま残っています）`;
   });
 
-  // APIトークン登録・切替・解除イベント
+  // Gemini APIキー追加イベント
   dom.tokenAddForm.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const label = dom.tokenLabelInput.value.trim();
@@ -1018,14 +1061,11 @@ function bindEvents() {
       dom.tokenKeyInput.value = "";
       renderTokenList(data);
       await loadTokenStatus({ keepMessage: true });
-      dom.tokenActionMsg.textContent = `「${label}」を登録してアクティブにしました`;
+      dom.tokenActionMsg.textContent = `APIキー「${label}」を追加して切り替えました`;
     } catch (err) {
-      dom.tokenActionMsg.textContent = `登録エラー: ${err.message}`;
+      dom.tokenActionMsg.textContent = `追加エラー: ${err.message}`;
     }
   });
-
-  dom.btnTokenUseEnv.addEventListener("click", () => switchTokenMode("env"));
-  dom.btnTokenDisable.addEventListener("click", () => switchTokenMode("none"));
 
   dom.quickPrompts.querySelectorAll(".prompt-pill").forEach((pill) => {
     pill.addEventListener("click", () => sendQuickPrompt(pill.dataset.template));
@@ -1062,12 +1102,8 @@ async function init() {
   applyUiSettings(profile.ui_settings);
 
   dom.patchBadge.textContent = `Patch ${state.latestPatch}`;
-  renderRoleDeck();
+  clearSelectedOpponent();
   await refreshUsage();
-
-  // 初回表示時に選択中ロールの先頭定番対面を0トークンで自動表示
-  const initialOpp = (profile.role_opponents[profile.active_role] || [])[0] || "yasuo";
-  await selectOpponent(initialOpp);
 }
 
 init().catch((err) => {

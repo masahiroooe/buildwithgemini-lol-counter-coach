@@ -110,7 +110,7 @@ class CoachRouter:
             payload, tokens = self.ai_service.generate_matchup(
                 opponent, role_hint=active_role, use_web_search=use_web_search
             )
-        except AIUnavailableError as exc:
+        except Exception as exc:
             return CoachResponse(
                 mode="error",
                 patch_version=opponent.patch_version,
@@ -215,8 +215,13 @@ class CoachRouter:
         pool_ids = profile.role_pools.get(active_role, [])
 
         mentioned_ids = self.ddragon.resolver.extract_champions(req.message)
+        # 短い単一単語メッセージ（例: "フェイ"）は resolve() でも解決を試みる
+        if not mentioned_ids and req.message.strip() and len(req.message.strip()) <= 20:
+            single = self.ddragon.resolver.resolve(req.message)
+            if single:
+                mentioned_ids = [single]
 
-        opponent_id = (
+        req_opponent_id = (
             self.ddragon.resolver.resolve(req.opponent_id) if req.opponent_id else None
         )
         my_champ_id = (
@@ -225,8 +230,22 @@ class CoachRouter:
             else None
         )
 
-        if not opponent_id and mentioned_ids:
-            opponent_id = mentioned_ids[0]
+        # ユーザーがチャット本文に新しいチャンピオン名を書いた場合、左ペイン選択中より本文の入力を優先する
+        switched_by_message = False
+        if mentioned_ids:
+            if req_opponent_id and req_opponent_id in mentioned_ids:
+                opponent_id = req_opponent_id
+            elif my_champ_id and len(mentioned_ids) == 1 and mentioned_ids[0] == my_champ_id:
+                opponent_id = req_opponent_id
+            else:
+                opponent_id = mentioned_ids[0]
+                if req_opponent_id and opponent_id != req_opponent_id:
+                    switched_by_message = True
+                    if len(mentioned_ids) == 1 and not req.force_ai:
+                        my_champ_id = None
+        else:
+            opponent_id = req_opponent_id
+
         if not my_champ_id and len(mentioned_ids) >= 2 and opponent_id == mentioned_ids[0]:
             # 2体目のチャンピオンが自分の持ちチャンプなら自軍候補として自動認識
             if mentioned_ids[1] in pool_ids:
@@ -252,7 +271,14 @@ class CoachRouter:
         )
 
         # ルート1: 登録済みの定型照会 → 完全0トークンで即時返却
-        if opponent and matchup and self._is_simple_lookup(req, mentioned_ids or [opponent.id]):
+        if (
+            opponent
+            and matchup
+            and self._is_simple_lookup(
+                req.model_copy(update={"my_champion_id": my_champ_id}) if switched_by_message else req,
+                mentioned_ids or [opponent.id],
+            )
+        ):
             return CoachResponse(
                 mode="deterministic",
                 used_ai=False,
@@ -275,7 +301,7 @@ class CoachRouter:
             opponent
             and matchup is None
             and not req.force_ai
-            and not req.my_champion_id
+            and not my_champ_id
             and (not req.message.strip() or not _COMPLEX_QUERY_RE.search(req.message))
             and len(mentioned_ids) <= 1
         ):
@@ -353,7 +379,7 @@ class CoachRouter:
                 rank_tier=profile.rank_tier,
                 use_web_search=req.use_web_search,
             )
-        except AIUnavailableError as exc:
+        except Exception as exc:
             return CoachResponse(
                 mode="error",
                 patch_version=patch,

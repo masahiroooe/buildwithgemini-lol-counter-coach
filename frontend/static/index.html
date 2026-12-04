@@ -18,13 +18,13 @@
     </div>
     <div class="header-status">
       <span id="patch-badge" class="status-pill">Patch --</span>
-      <button type="button" id="btn-check-patch" class="btn-ghost" title="Data Dragonの最新パッチを確認（0トークン）">
+      <button type="button" id="btn-check-patch" class="btn-ghost" title="Riot公式の最新パッチを確認します（0トークン）">
         🔄 パッチ確認
       </button>
-      <button type="button" id="usage-badge" class="status-pill usage-pill clickable-pill" title="クリックでトークン状況と画面設定を開く">
-        トークン: 0
+      <button type="button" id="usage-badge" class="status-pill usage-pill clickable-pill" title="クリックでAI使用量・APIキー・画面設定を開く">
+        AI使用量: 0
       </button>
-      <button type="button" id="btn-open-settings" class="btn-ghost" title="トークン設定状況と画面デザインを変更">
+      <button type="button" id="btn-open-settings" class="btn-ghost" title="APIキー・AI使用量・画面デザインを設定">
         ⚙️ 設定
       </button>
       <button type="button" id="btn-shutdown-server" class="btn-danger-ghost" title="ローカルサーバーを安全に停止します">
@@ -54,11 +54,11 @@
           >
           <div id="search-suggestions" class="suggestions-dropdown hidden"></div>
         </div>
-        <button type="button" id="btn-add-pool" class="btn-outline" title="検索中のチャンプをこのロールの持ちチャンプに追加">
+        <button type="button" id="btn-add-pool" class="btn-outline" title="検索欄（または現在表示中）のチャンピオンをこのロールの持ちチャンプに追加">
           ＋ 持ちチャンプに追加
         </button>
-        <button type="button" id="btn-add-opponent" class="btn-outline" title="検索中のチャンプをこのロールの定番対面に登録">
-          ＋ 定番対面に登録
+        <button type="button" id="btn-add-opponent" class="btn-outline" title="検索欄（または現在表示中）のチャンピオンをこのロールの定番対面に追加">
+          ＋ 定番対面に追加
         </button>
       </div>
     </div>
@@ -67,18 +67,18 @@
       <div class="deck-group deck-pool">
         <div class="deck-label">
           <div class="deck-label-main">
-            <span class="deck-tag pool-tag">🛡️ 自分のピックプール</span>
+            <span class="deck-tag pool-tag">🛡️ 持ちチャンプ</span>
             <strong id="pool-role-label">MID</strong>
             <span id="pool-count" class="deck-count">0体</span>
           </div>
-          <small>クリックで1v1比較・解除</small>
+          <small>クリックで1v1比較・選択解除</small>
         </div>
         <div class="chip-strip-wrap" id="pool-strip-wrap">
           <button type="button" class="strip-nav strip-nav-left" data-scroll-target="my-pool-chips" data-dir="-1" aria-label="左へスクロール">‹</button>
           <div id="my-pool-chips" class="chip-strip"></div>
           <button type="button" class="strip-nav strip-nav-right" data-scroll-target="my-pool-chips" data-dir="1" aria-label="右へスクロール">›</button>
         </div>
-        <button type="button" id="btn-wrap-pool" class="btn-wrap-toggle" title="1行スクロールと全件折り返し表示を切替">展開</button>
+        <button type="button" id="btn-wrap-pool" class="btn-wrap-toggle" title="全表示（折り返し）と1行表示を切替">全表示</button>
       </div>
 
       <div class="deck-group deck-opponents">
@@ -88,7 +88,7 @@
             <strong id="opp-role-label">MID</strong>
             <span id="opp-count" class="deck-count">0体</span>
           </div>
-          <small>クリックで0トークン対策表示</small>
+          <small>クリックで対策・スキルCDを表示（0トークン）</small>
         </div>
         <div class="chip-strip-wrap" id="opp-strip-wrap">
           <button type="button" class="strip-nav strip-nav-left" data-scroll-target="opponent-chips" data-dir="-1" aria-label="左へスクロール">‹</button>
@@ -97,10 +97,10 @@
         </div>
         <div class="deck-right-actions">
           <div class="pool-picker-wrap">
-            <button type="button" id="btn-pick-from-pool" class="btn-wrap-toggle" title="自分のピックプールから定番対面を選択・登録">＋ プールから</button>
+            <button type="button" id="btn-pick-from-pool" class="btn-wrap-toggle" title="自分の持ちチャンプから定番対面を選択・追加">＋ 持ちチャンプから</button>
             <div id="pool-picker-menu" class="pool-picker-menu hidden"></div>
           </div>
-          <button type="button" id="btn-wrap-opponents" class="btn-wrap-toggle" title="1行スクロールと全件折り返し表示を切替">展開</button>
+          <button type="button" id="btn-wrap-opponents" class="btn-wrap-toggle" title="全表示（折り返し）と1行表示を切替">全表示</button>
         </div>
       </div>
     </div>
@@ -110,27 +110,25 @@
   <div class="app-layout">
     <!-- 左ペイン: 0トークン詳細分析・スキルCD・1v1比較 -->
     <section class="analysis-pane" id="analysis-pane">
-      <div class="champion-hero mode-normal" id="champion-hero">
+      <div class="champion-hero mode-normal hidden" id="champion-hero">
         <div class="hero-main">
           <div class="champion-avatar-box">
             <img id="hero-icon" class="champion-img" alt="Champion" src="">
           </div>
           <div class="hero-meta">
             <div class="hero-title-row">
-              <h2 id="hero-name">チャンピオンを選択してください</h2>
+              <h2 id="hero-name"></h2>
               <span id="freshness-badge" class="freshness-badge hidden"></span>
             </div>
-            <p id="hero-subtitle" class="hero-subtitle">
-              上の「定番の対面」をクリックするか検索ボックスから選ぶと、0トークンで対策・スキルCD・持ちチャンプ相性を表示します。
-            </p>
+            <p id="hero-subtitle" class="hero-subtitle"></p>
             <div id="hero-stats-inline" class="hero-stats-inline"></div>
           </div>
         </div>
         <div class="hero-side-controls">
-          <div class="hero-mode-switch" id="hero-mode-switch" role="group" aria-label="ヒーロー表示サイズ">
-            <button type="button" class="seg-btn active" data-hero-mode="normal" title="標準表示">標準</button>
-            <button type="button" class="seg-btn" data-hero-mode="compact" title="コンパクト表示">小</button>
-            <button type="button" class="seg-btn" data-hero-mode="collapsed" title="折りたたみ表示">畳む</button>
+          <div class="hero-mode-switch" id="hero-mode-switch" role="group" aria-label="上部チャンピオン表示サイズ">
+            <button type="button" class="seg-btn active" data-hero-mode="normal" title="標準サイズで表示">標準</button>
+            <button type="button" class="seg-btn" data-hero-mode="compact" title="コンパクトサイズで表示">コンパクト</button>
+            <button type="button" class="seg-btn" data-hero-mode="collapsed" title="1行の最小バーで表示">最小</button>
           </div>
           <div class="hero-actions" id="hero-actions">
             <button type="button" id="btn-refresh-matchup" class="btn-primary hidden">
@@ -138,6 +136,9 @@
             </button>
             <button type="button" id="btn-edit-matchup" class="btn-ghost hidden">
               ✏️ 手動編集 (0トークン)
+            </button>
+            <button type="button" id="btn-clear-opponent" class="btn-ghost" title="選択を解除して初期画面へ戻す">
+              ✕ 選択解除
             </button>
           </div>
         </div>
@@ -147,8 +148,7 @@
 
       <div class="analysis-grid" id="analysis-content">
         <div class="empty-card">
-          ⚔️ 上部のロールタブから自分のロールを選び、定番の対面チャンピオンをクリックしてください。<br>
-          登録済みの対策データ・最新パッチのQ/W/E/RスキルCD・持ちチャンプとの相性判定がすべて <strong>0トークン</strong> で即座に表示されます。
+          ⚔️ 上の「定番の対面」または検索からチャンピオンを選ぶと、対策・スキルCD・持ちチャンプ相性を <strong>0トークン</strong> で表示します。
         </div>
       </div>
     </section>
@@ -165,14 +165,14 @@
             <input type="checkbox" id="toggle-web-search">
             <span>🌐 最新メタ検索</span>
           </label>
-          <label class="toggle-chip" title="同じ質問でもキャッシュを使わずAIに再分析させる">
+          <label class="toggle-chip" title="前回の保存回答を使わず、AIに新しく聞き直します">
             <input type="checkbox" id="toggle-force-refresh">
-            <span>🔄 キャッシュ無視</span>
+            <span>🔄 新しくAIに聞き直す</span>
           </label>
         </div>
       </div>
 
-      <div class="quick-prompts" id="quick-prompts">
+      <div class="quick-prompts hidden" id="quick-prompts">
         <button type="button" class="prompt-pill" data-template="h2h">⚔️ 選択中1v1の具体的な勝ち方</button>
         <button type="button" class="prompt-pill" data-template="pool">🛡️ 持ちチャンプから最適ピック相談</button>
         <button type="button" class="prompt-pill" data-template="jg">🌲 敵JGガンク警戒＆ウェーブ管理</button>
@@ -226,42 +226,40 @@
         </label>
         <div class="modal-actions">
           <button type="button" id="btn-cancel-modal" class="btn-ghost">キャンセル</button>
-          <button type="submit" class="btn-primary">ローカルDBに保存</button>
+          <button type="submit" class="btn-primary">保存する（0トークン）</button>
         </div>
       </form>
     </div>
   </div>
 
-  <!-- 設定・トークン状況モーダル -->
+  <!-- 設定・AI使用量モーダル -->
   <div id="settings-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-wide">
       <div class="modal-header">
-        <h3>⚙️ トークン状況・画面デザイン設定</h3>
+        <h3>⚙️ 設定（APIキー・AI使用量・画面デザイン）</h3>
         <button type="button" id="btn-close-settings" class="btn-icon">✕</button>
       </div>
 
       <div class="settings-sections">
         <section class="settings-block">
-          <h4>🔑 APIトークン（キー）の登録・切替・削除</h4>
+          <h4>🔑 Gemini APIキー管理（追加・切替・削除）</h4>
           <form id="token-add-form" class="token-add-form">
-            <input id="token-label-input" type="text" placeholder="ラベル（例: メインキー）" maxlength="60" required>
+            <input id="token-label-input" type="text" placeholder="名前（例: メイン用）" maxlength="60" required>
             <input id="token-key-input" type="password" placeholder="Gemini APIキーを入力..." autocomplete="off" required>
-            <button type="submit" class="btn-primary">＋ 登録して切替</button>
+            <button type="submit" class="btn-primary">＋ 追加して切替</button>
           </form>
           <div id="token-list" class="token-list"></div>
           <div class="cache-actions-row">
-            <button type="button" id="btn-token-use-env" class="btn-ghost hidden">📄 .env のキーへ切替</button>
-            <button type="button" id="btn-token-disable" class="btn-danger-ghost">⏸️ トークンを解除（AIオフ）</button>
             <span id="token-action-msg" class="cache-msg"></span>
           </div>
-          <p class="settings-hint">※ 登録したキーはローカルDB（data/lol_coach.db）にのみ保存され、画面やAPI応答ではマスク表示されます。切替・削除は再起動不要で即反映されます。</p>
+          <p class="settings-hint">※ 追加したAPIキーはご自身のPC内（data/lol_coach.db）にのみ保存され、画面ではマスク表示されます。「AIを使わない」へ切り替えても登録済みキーは削除されません。</p>
         </section>
 
         <section class="settings-block">
-          <h4>📊 トークン設定・消費状況</h4>
+          <h4>📊 AI使用量・保存データの状況</h4>
           <div class="status-grid">
             <div class="status-kv">
-              <span class="kv-label">APIキー状態</span>
+              <span class="kv-label">使用中のAPIキー</span>
               <strong id="status-api-key">--</strong>
             </div>
             <div class="status-kv">
@@ -269,25 +267,25 @@
               <strong id="status-model">--</strong>
             </div>
             <div class="status-kv">
-              <span class="kv-label">更新・キャッシュTTL</span>
+              <span class="kv-label">自動確認・保存期間</span>
               <strong id="status-ttl">--</strong>
             </div>
             <div class="status-kv">
-              <span class="kv-label">DB / キャッシュ件数</span>
+              <span class="kv-label">保存データ件数</span>
               <strong id="status-counts">--</strong>
             </div>
           </div>
           <div id="status-usage-summary" class="usage-summary-box">読み込み中...</div>
           <div id="status-usage-breakdown" class="usage-breakdown"></div>
           <div class="cache-actions-row">
-            <button type="button" id="btn-purge-cache" class="btn-ghost">🧹 期限切れキャッシュ整理</button>
-            <button type="button" id="btn-clear-cache" class="btn-danger-ghost">🗑️ AIキャッシュ全クリア</button>
+            <button type="button" id="btn-purge-cache" class="btn-ghost">🧹 期限切れのAI回答を整理</button>
+            <button type="button" id="btn-clear-cache" class="btn-danger-ghost" title="AI相談の保存回答のみ消去します（対策データやAPIキーは消えません）">🗑️ AI相談の履歴を消去</button>
             <span id="cache-action-msg" class="cache-msg"></span>
           </div>
         </section>
 
         <section class="settings-block">
-          <h4>🎨 画面デザイン & チャンピオン表示調整</h4>
+          <h4>🎨 画面デザイン & 表示サイズ設定</h4>
           <div class="setting-row">
             <span class="setting-label">テーマ</span>
             <div class="seg-group" id="setting-theme">
@@ -297,7 +295,7 @@
             </div>
           </div>
           <div class="setting-row">
-            <span class="setting-label">表示密度</span>
+            <span class="setting-label">余白の密度</span>
             <div class="seg-group" id="setting-density">
               <button type="button" class="seg-btn" data-value="comfortable">標準</button>
               <button type="button" class="seg-btn" data-value="compact">コンパクト</button>
@@ -316,10 +314,10 @@
             <div class="seg-group" id="setting-hero-mode">
               <button type="button" class="seg-btn" data-value="normal">標準</button>
               <button type="button" class="seg-btn" data-value="compact">コンパクト</button>
-              <button type="button" class="seg-btn" data-value="collapsed">折りたたみ</button>
+              <button type="button" class="seg-btn" data-value="collapsed">最小</button>
             </div>
           </div>
-          <p class="settings-hint">※ 変更は即座に反映され、ローカルDB（SQLite）に自動保存されます（0トークン）。</p>
+          <p class="settings-hint">※ 変更は即座に反映され、PC内へ自動保存されます（0トークン）。</p>
         </section>
       </div>
     </div>
@@ -331,7 +329,7 @@
       <h3 style="margin-top: 0;">⏻ サーバーを停止しました</h3>
       <p class="body-text">
         ローカルサーバーは正常に終了しました。このブラウザタブは閉じて問題ありません。<br><br>
-        再度起動する場合は、プロジェクトフォルダの <strong>start_coach.command</strong>（または <strong>toggle_coach.command</strong>）をダブルクリックしてください。
+        再度起動する場合は、フォルダ内の <strong>start_coach.bat</strong>（Windows）または <strong>start_coach.command</strong>（Mac）をダブルクリックしてください。
       </p>
     </div>
   </div>
