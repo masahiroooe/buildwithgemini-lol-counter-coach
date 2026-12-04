@@ -224,5 +224,5 @@ service-account*.json
 # Keep the demo GIF (README embeds it); ignore the large raw recording.
 *.webm
 
-# Local SQLite DB & Riot Data Dragon cache
-data/
+# Local SQLite DB & Riot Data Dragon cache (root data/ only; keep app/data/ tracked!)
+/data/
