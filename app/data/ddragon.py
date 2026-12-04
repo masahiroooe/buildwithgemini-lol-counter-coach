@@ -7,7 +7,7 @@ import json
 import re
 import urllib.request
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -21,15 +21,12 @@ from app.models import (
     PatchDiffItem,
     SkillInfo,
 )
+from app.utils import is_expired, read_json_file, utc_now_iso, write_json_file
 
 VERSIONS_URL = "https://ddragon.leagueoflegends.com/api/versions.json"
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _WHITESPACE_RE = re.compile(r"\s+")
 _SPELL_KEYS = ("Q", "W", "E", "R")
-
-
-def _utc_now_iso() -> str:
-    return datetime.now(UTC).isoformat()
 
 
 def _clean_html(text: str) -> str:
@@ -94,11 +91,9 @@ class DataDragonClient:
         self._hydrate_local_champions()
 
     def _load_meta(self) -> dict[str, Any]:
-        if self._meta_path.exists():
-            try:
-                return json.loads(self._meta_path.read_text(encoding="utf-8"))
-            except Exception:
-                pass
+        loaded = read_json_file(self._meta_path)
+        if isinstance(loaded, dict):
+            return loaded
         return {
             "latest_patch": DEFAULT_FALLBACK_PATCH,
             "previous_patch": None,
@@ -106,11 +101,7 @@ class DataDragonClient:
         }
 
     def _save_meta(self) -> None:
-        self.cache_dir.mkdir(parents=True, exist_ok=True)
-        self._meta_path.write_text(
-            json.dumps(self._meta, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        write_json_file(self._meta_path, self._meta, indent=2)
 
     def _champions_list_path(self, patch: str) -> Path:
         return self.cache_dir / patch / "champions_ja.json"
@@ -121,25 +112,13 @@ class DataDragonClient:
     def _hydrate_local_champions(self) -> None:
         """起動時に既存のローカルキャッシュがあれば即座にメモリとResolverへ読み込む。"""
         patch = self._meta.get("latest_patch", DEFAULT_FALLBACK_PATCH)
-        path = self._champions_list_path(patch)
-        if path.exists():
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-                if isinstance(data, dict) and data:
-                    self._champions_cache = data
-                    self.resolver.update_from_ddragon(data)
-            except Exception:
-                pass
+        data = read_json_file(self._champions_list_path(patch))
+        if isinstance(data, dict) and data:
+            self._champions_cache = data
+            self.resolver.update_from_ddragon(data)
 
     def _is_patch_check_expired(self) -> bool:
-        last = self._meta.get("last_checked_at")
-        if not last:
-            return True
-        try:
-            checked_dt = datetime.fromisoformat(last)
-            return datetime.now(UTC) - checked_dt >= timedelta(hours=self.ttl_hours)
-        except ValueError:
-            return True
+        return is_expired(self._meta.get("last_checked_at"), timedelta(hours=self.ttl_hours))
 
     @property
     def latest_patch(self) -> str:
@@ -170,7 +149,7 @@ class DataDragonClient:
                             self._meta["previous_patch"] = current
                         self._meta["latest_patch"] = fetched_patch
                         updated = True
-                    self._meta["last_checked_at"] = _utc_now_iso()
+                    self._meta["last_checked_at"] = utc_now_iso()
                     self._save_meta()
             except Exception:
                 # オフライン時は既存キャッシュで動作を継続
@@ -182,7 +161,7 @@ class DataDragonClient:
             latest_patch=self.latest_patch,
             previous_patch=self.previous_patch,
             updated=updated,
-            checked_at=self.last_checked_at or _utc_now_iso(),
+            checked_at=self.last_checked_at or utc_now_iso(),
             champion_count=len(self._champions_cache),
         )
 
@@ -193,23 +172,19 @@ class DataDragonClient:
         if not force and self._champions_cache and path.exists():
             return self._champions_cache
 
-        if not force and path.exists():
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-                if isinstance(data, dict) and data:
-                    self._champions_cache = data
-                    self.resolver.update_from_ddragon(data)
-                    return self._champions_cache
-            except Exception:
-                pass
+        if not force:
+            cached = read_json_file(path)
+            if isinstance(cached, dict) and cached:
+                self._champions_cache = cached
+                self.resolver.update_from_ddragon(cached)
+                return self._champions_cache
 
         try:
             url = f"https://ddragon.leagueoflegends.com/cdn/{patch}/data/ja_JP/champion.json"
             payload = self._fetcher(url)
             data = payload.get("data", {}) if isinstance(payload, dict) else {}
             if isinstance(data, dict) and data:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+                write_json_file(path, data)
                 self._champions_cache = data
                 self.resolver.update_from_ddragon(data)
                 return self._champions_cache
@@ -282,11 +257,9 @@ class DataDragonClient:
         self, ddragon_id: str, patch: str, allow_network: bool = True
     ) -> dict[str, Any] | None:
         path = self._champion_detail_path(patch, ddragon_id)
-        if path.exists():
-            try:
-                return json.loads(path.read_text(encoding="utf-8"))
-            except Exception:
-                pass
+        cached = read_json_file(path)
+        if isinstance(cached, dict):
+            return cached
 
         if not allow_network:
             return None
@@ -303,10 +276,7 @@ class DataDragonClient:
                 else None
             )
             if isinstance(champ_data, dict):
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(
-                    json.dumps(champ_data, ensure_ascii=False), encoding="utf-8"
-                )
+                write_json_file(path, champ_data)
                 return champ_data
         except Exception:
             pass

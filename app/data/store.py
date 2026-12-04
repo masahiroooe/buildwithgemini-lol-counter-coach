@@ -25,24 +25,10 @@ from app.models import (
     UserProfile,
     UserProfileUpdate,
 )
+from app.utils import is_expired, mask_secret, to_json_str, utc_now_iso, utc_today_prefix
 
-
-def mask_api_key(raw_key: str | None) -> str:
-    """APIキーを画面表示用に安全にマスクする（例: AIza••••9xQ2）。"""
-    key = (raw_key or "").strip()
-    if not key:
-        return ""
-    if len(key) <= 8:
-        return key[:2] + "•" * max(2, len(key) - 2)
-    return f"{key[:4]}••••••{key[-4:]}"
-
-
-def _utc_now_iso() -> str:
-    return datetime.now(UTC).isoformat()
-
-
-def _utc_today_prefix() -> str:
-    return datetime.now(UTC).strftime("%Y-%m-%d")
+# 後方互換エイリアス
+mask_api_key = mask_secret
 
 
 class LocalStore:
@@ -140,7 +126,7 @@ class LocalStore:
             )
 
     def _seed_defaults(self, conn: sqlite3.Connection) -> None:
-        now = _utc_now_iso()
+        now = utc_now_iso()
         count_row = conn.execute("SELECT COUNT(*) AS cnt FROM matchups").fetchone()
         if count_row and count_row["cnt"] == 0:
             for item in SEED_MATCHUPS:
@@ -157,9 +143,9 @@ class LocalStore:
                         item["champion_id"],
                         item["champion_name"],
                         item["lane"],
-                        json.dumps(item["recommended_counters"], ensure_ascii=False),
+                        to_json_str(item["recommended_counters"]),
                         item["counter_reasons"],
-                        json.dumps(item["do_not_pick"], ensure_ascii=False),
+                        to_json_str(item["do_not_pick"]),
                         item["do_not_pick_reasons"],
                         item["playstyle_tips"],
                         item.get("source", "seed"),
@@ -179,9 +165,9 @@ class LocalStore:
                 """,
                 (
                     "MID",
-                    json.dumps(DEFAULT_ROLE_POOLS, ensure_ascii=False),
-                    json.dumps(DEFAULT_ROLE_OPPONENTS, ensure_ascii=False),
-                    json.dumps(UiSettings().model_dump(), ensure_ascii=False),
+                    to_json_str(DEFAULT_ROLE_POOLS),
+                    to_json_str(DEFAULT_ROLE_OPPONENTS),
+                    to_json_str(UiSettings().model_dump()),
                     now,
                 ),
             )
@@ -220,7 +206,7 @@ class LocalStore:
         return [self._row_to_matchup(r) for r in rows]
 
     def upsert_matchup(self, record: MatchupRecord) -> MatchupRecord:
-        now = record.updated_at or _utc_now_iso()
+        now = record.updated_at or utc_now_iso()
         saved = record.model_copy(
             update={"champion_id": record.champion_id.strip().lower(), "updated_at": now}
         )
@@ -249,9 +235,9 @@ class LocalStore:
                     saved.champion_id,
                     saved.champion_name,
                     saved.lane,
-                    json.dumps(saved.recommended_counters, ensure_ascii=False),
+                    to_json_str(saved.recommended_counters),
                     saved.counter_reasons,
-                    json.dumps(saved.do_not_pick, ensure_ascii=False),
+                    to_json_str(saved.do_not_pick),
                     saved.do_not_pick_reasons,
                     saved.playstyle_tips,
                     saved.source,
@@ -288,7 +274,7 @@ class LocalStore:
                 active_role="MID",
                 role_pools=dict(DEFAULT_ROLE_POOLS),
                 role_opponents=dict(DEFAULT_ROLE_OPPONENTS),
-                updated_at=_utc_now_iso(),
+                updated_at=utc_now_iso(),
             )
         role_pools = self._normalize_role_map(
             json.loads(row["role_pools"]), DEFAULT_ROLE_POOLS
@@ -328,7 +314,7 @@ class LocalStore:
         ui_settings = update.ui_settings if update.ui_settings is not None else current.ui_settings
         rank_tier = update.rank_tier if update.rank_tier is not None else current.rank_tier
         notes = update.notes if update.notes is not None else current.notes
-        now = _utc_now_iso()
+        now = utc_now_iso()
 
         with self._connect() as conn:
             conn.execute(
@@ -340,9 +326,9 @@ class LocalStore:
                 """,
                 (
                     active_role,
-                    json.dumps(role_pools, ensure_ascii=False),
-                    json.dumps(role_opponents, ensure_ascii=False),
-                    json.dumps(ui_settings.model_dump(), ensure_ascii=False),
+                    to_json_str(role_pools),
+                    to_json_str(role_opponents),
+                    to_json_str(ui_settings.model_dump()),
                     rank_tier,
                     notes,
                     now,
@@ -360,13 +346,9 @@ class LocalStore:
             ).fetchone()
             if not row:
                 return None
-            try:
-                created_dt = datetime.fromisoformat(row["created_at"])
-                if datetime.now(UTC) - created_dt > timedelta(days=self.ai_cache_ttl_days):
-                    conn.execute("DELETE FROM ai_cache WHERE cache_key = ?", (cache_key,))
-                    return None
-            except ValueError:
-                pass
+            if is_expired(row["created_at"], timedelta(days=self.ai_cache_ttl_days)):
+                conn.execute("DELETE FROM ai_cache WHERE cache_key = ?", (cache_key,))
+                return None
             try:
                 return json.loads(row["response_json"])
             except Exception:
@@ -379,7 +361,7 @@ class LocalStore:
         patch_version: str,
         created_at: str | None = None,
     ) -> None:
-        now = created_at or _utc_now_iso()
+        now = created_at or utc_now_iso()
         with self._connect() as conn:
             conn.execute(
                 """
@@ -390,7 +372,7 @@ class LocalStore:
                     patch_version = excluded.patch_version,
                     created_at = excluded.created_at
                 """,
-                (cache_key, json.dumps(payload, ensure_ascii=False), patch_version, now),
+                (cache_key, to_json_str(payload), patch_version, now),
             )
 
     def purge_expired_cache(self) -> int:
@@ -399,10 +381,13 @@ class LocalStore:
             cur = conn.execute("DELETE FROM ai_cache WHERE created_at < ?", (cutoff,))
             return cur.rowcount
 
-    def count_ai_cache(self) -> int:
+    def _count_rows(self, table: str) -> int:
         with self._connect() as conn:
-            row = conn.execute("SELECT COUNT(*) AS cnt FROM ai_cache").fetchone()
+            row = conn.execute(f"SELECT COUNT(*) AS cnt FROM {table}").fetchone()
             return int(row["cnt"]) if row else 0
+
+    def count_ai_cache(self) -> int:
+        return self._count_rows("ai_cache")
 
     def clear_all_ai_cache(self) -> int:
         with self._connect() as conn:
@@ -410,9 +395,7 @@ class LocalStore:
             return cur.rowcount
 
     def count_matchups(self) -> int:
-        with self._connect() as conn:
-            row = conn.execute("SELECT COUNT(*) AS cnt FROM matchups").fetchone()
-            return int(row["cnt"]) if row else 0
+        return self._count_rows("matchups")
 
     # --- Token Usage Log ---
 
@@ -424,7 +407,7 @@ class LocalStore:
         output_tokens: int,
         total_tokens: int,
     ) -> None:
-        now = _utc_now_iso()
+        now = utc_now_iso()
         with self._connect() as conn:
             conn.execute(
                 """
@@ -436,7 +419,7 @@ class LocalStore:
             )
 
     def get_token_usage_summary(self) -> TokenUsageSummary:
-        today_prefix = f"{_utc_today_prefix()}%"
+        today_prefix = f"{utc_today_prefix()}%"
         with self._connect() as conn:
             total_row = conn.execute(
                 "SELECT COUNT(*) AS calls, COALESCE(SUM(total_tokens), 0) AS tokens FROM token_usage"
@@ -538,7 +521,7 @@ class LocalStore:
             raise ValueError("ラベルとAPIキーを入力してください。")
 
         key_id = uuid.uuid4().hex[:12]
-        now = _utc_now_iso()
+        now = utc_now_iso()
         with self._connect() as conn:
             if activate:
                 conn.execute("UPDATE api_keys SET is_active = 0")
@@ -555,7 +538,7 @@ class LocalStore:
     def activate_api_key(
         self, key_id: str, *, env_key: str | None = None
     ) -> ApiKeyListResponse | None:
-        now = _utc_now_iso()
+        now = utc_now_iso()
         with self._connect() as conn:
             exists = conn.execute(
                 "SELECT id FROM api_keys WHERE id = ?", (key_id,)

@@ -253,6 +253,8 @@ class CoachResponse(BaseModel):
     head_to_head: HeadToHeadComparison | None = None
     advice: CoachAdviceStructured | None = None
     summary_text: str = ""
+    error_code: str | None = None
+    error_retryable: bool = False
     tokens_used: int = 0
     prompt_tokens: int = 0
     output_tokens: int = 0

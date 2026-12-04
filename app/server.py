@@ -9,6 +9,7 @@ import threading
 from collections.abc import Callable
 
 from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.coach.ai_service import GeminiCoachService
@@ -16,6 +17,7 @@ from app.coach.router import CoachRouter
 from app.config import AppConfig, load_config
 from app.data.ddragon import DataDragonClient
 from app.data.store import LocalStore
+from app.errors import AppError, classify_error
 from app.models import (
     ApiKeyCreateRequest,
     ApiKeyListResponse,
@@ -66,6 +68,16 @@ def create_app(
     fastapi_app.state.ddragon = dd
     fastapi_app.state.store = st
     fastapi_app.state.router = router
+
+    # 全APIエンドポイントを外側から包み込むグローバル例外ハンドラ（常に統一JSONで返却）
+    @fastapi_app.exception_handler(AppError)
+    async def _handle_app_error(_request: Request, exc: AppError) -> JSONResponse:
+        return JSONResponse(status_code=exc.http_status, content=exc.to_dict())
+
+    @fastapi_app.exception_handler(Exception)
+    async def _handle_unexpected_error(_request: Request, exc: Exception) -> JSONResponse:
+        err = classify_error(exc)
+        return JSONResponse(status_code=err.http_status, content=err.to_dict())
 
     @fastapi_app.get("/api/health")
     def health() -> dict:
@@ -120,7 +132,7 @@ def create_app(
         champion_id: str,
         payload: MatchupUpsertRequest,
     ) -> MatchupRecord:
-        resolved = dd.resolver.resolve(champion_id) or champion_id.strip().lower()
+        resolved = dd.resolver.resolve_or_lower(champion_id)
         proper = dd.resolver.proper_id(resolved)
         record = MatchupRecord(
             champion_id=resolved,
@@ -153,30 +165,10 @@ def create_app(
     @fastapi_app.put("/api/profile", response_model=UserProfile)
     def update_profile(payload: UserProfileUpdate) -> UserProfile:
         # チャンピオン名が日本語等で渡されても正規のIDへ統一する
-        normalized_pools = None
-        if payload.role_pools is not None:
-            normalized_pools = {
-                role: [
-                    dd.resolver.resolve(c) or c.strip().lower()
-                    for c in champs
-                    if c.strip()
-                ]
-                for role, champs in payload.role_pools.items()
-            }
-        normalized_opponents = None
-        if payload.role_opponents is not None:
-            normalized_opponents = {
-                role: [
-                    dd.resolver.resolve(c) or c.strip().lower()
-                    for c in champs
-                    if c.strip()
-                ]
-                for role, champs in payload.role_opponents.items()
-            }
         clean_update = payload.model_copy(
             update={
-                "role_pools": normalized_pools,
-                "role_opponents": normalized_opponents,
+                "role_pools": dd.resolver.resolve_role_map(payload.role_pools),
+                "role_opponents": dd.resolver.resolve_role_map(payload.role_opponents),
             }
         )
         return st.update_profile(clean_update)

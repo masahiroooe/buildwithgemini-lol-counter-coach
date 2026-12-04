@@ -3,6 +3,7 @@
  * ロール別ピックプール・定番対面の切替/設定/選択と、0トークン優先API通信を管理する。
  */
 
+import { apiJson } from "/api.js";
 import {
   appendLoadingMessage,
   appendUserMessage,
@@ -106,28 +107,6 @@ const dom = {
   tokenActionMsg: document.getElementById("token-action-msg"),
 };
 
-async function apiJson(url, options = {}) {
-  const res = await fetch(url, {
-    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
-    ...options,
-  });
-  const rawText = await res.text();
-  let data = null;
-  if (rawText) {
-    try {
-      data = JSON.parse(rawText);
-    } catch {
-      throw new Error(
-        `サーバー応答エラー (HTTP ${res.status}): ${rawText.slice(0, 140)}`
-      );
-    }
-  }
-  if (!res.ok) {
-    throw new Error((data && data.detail) || `HTTP ${res.status}`);
-  }
-  return data;
-}
-
 function getChampionSummary(cid) {
   const key = String(cid || "").toLowerCase();
   return (
@@ -217,123 +196,131 @@ const PURPOSE_LABELS = {
   custom_advice: "個別相談・複合分析",
 };
 
+function buildTokenRow({ title, subtitle = "", isMask = false, active = false, badgeText = "使用中", buttons = [] }) {
+  const row = el("div", `token-item${active ? " active" : ""}`);
+  const info = el("div", "token-item-info");
+  info.appendChild(el("strong", "", title));
+  if (subtitle) {
+    info.appendChild(el("span", isMask ? "token-mask" : "kv-label", subtitle));
+  }
+  if (active) {
+    info.appendChild(el("span", "mode-badge zero", badgeText));
+  }
+  row.appendChild(info);
+
+  const actions = el("div", "token-item-actions");
+  for (const cfg of buttons) {
+    const btn = el("button", cfg.className, cfg.label);
+    btn.type = "button";
+    if (cfg.title) btn.title = cfg.title;
+    btn.addEventListener("click", cfg.onClick);
+    actions.appendChild(btn);
+  }
+  row.appendChild(actions);
+  return row;
+}
+
 function renderTokenList(tokenData) {
   dom.tokenList.innerHTML = "";
 
   // 1. 登録済みキー一覧
   for (const item of tokenData.items) {
-    const row = el("div", `token-item${item.is_active ? " active" : ""}`);
-    const info = el("div", "token-item-info");
-    info.appendChild(el("strong", "", item.label));
-    info.appendChild(el("span", "token-mask", item.masked_key));
-    if (item.is_active) {
-      info.appendChild(el("span", "mode-badge zero", "使用中"));
-    }
-    row.appendChild(info);
-
-    const actions = el("div", "token-item-actions");
+    const buttons = [];
     if (!item.is_active) {
-      const useBtn = el("button", "btn-outline", "切替");
-      useBtn.type = "button";
-      useBtn.addEventListener("click", () => activateSavedToken(item.id, item.label));
-      actions.appendChild(useBtn);
+      buttons.push({
+        label: "切替",
+        className: "btn-outline",
+        onClick: () => activateSavedToken(item.id, item.label),
+      });
     }
-    const delBtn = el("button", "btn-danger-ghost", "削除");
-    delBtn.type = "button";
-    delBtn.title = "この登録済みキーをDBから完全に削除します";
-    delBtn.addEventListener("click", () => deleteSavedToken(item.id, item.label));
-    actions.appendChild(delBtn);
-
-    row.appendChild(actions);
-    dom.tokenList.appendChild(row);
+    buttons.push({
+      label: "削除",
+      className: "btn-danger-ghost",
+      title: "この登録済みキーをDBから完全に削除します",
+      onClick: () => deleteSavedToken(item.id, item.label),
+    });
+    dom.tokenList.appendChild(
+      buildTokenRow({
+        title: item.label,
+        subtitle: item.masked_key,
+        isMask: true,
+        active: item.is_active,
+        buttons,
+      })
+    );
   }
 
   // 2. .env 環境変数キー（存在する場合）
   if (tokenData.env_key_available) {
     const isEnvActive = tokenData.active_source === "env";
-    const row = el("div", `token-item${isEnvActive ? " active" : ""}`);
-    const info = el("div", "token-item-info");
-    info.appendChild(el("strong", "", "環境変数 (.env)"));
-    info.appendChild(el("span", "token-mask", tokenData.env_key_masked));
-    if (isEnvActive) {
-      info.appendChild(el("span", "mode-badge zero", "使用中"));
-    }
-    row.appendChild(info);
-
-    const actions = el("div", "token-item-actions");
-    if (!isEnvActive) {
-      const useBtn = el("button", "btn-outline", "切替");
-      useBtn.type = "button";
-      useBtn.addEventListener("click", () => switchTokenMode("env"));
-      actions.appendChild(useBtn);
-    }
-    row.appendChild(actions);
-    dom.tokenList.appendChild(row);
+    dom.tokenList.appendChild(
+      buildTokenRow({
+        title: "環境変数 (.env)",
+        subtitle: tokenData.env_key_masked,
+        isMask: true,
+        active: isEnvActive,
+        buttons: isEnvActive
+          ? []
+          : [{ label: "切替", className: "btn-outline", onClick: () => switchTokenMode("env") }],
+      })
+    );
   }
 
   // 3. AIを使わない（0トークン専用・キー削除なし）モード
   const isAiOff = tokenData.active_source === "none";
-  const offRow = el("div", `token-item${isAiOff ? " active" : ""}`);
-  const offInfo = el("div", "token-item-info");
-  offInfo.appendChild(el("strong", "", "⏸️ AIを使わない（0トークン専用）"));
-  offInfo.appendChild(el("span", "kv-label", "登録済みキーは保持したままAI通信を停止"));
-  if (isAiOff) {
-    offInfo.appendChild(el("span", "mode-badge zero", "現在の状態"));
-  }
-  offRow.appendChild(offInfo);
+  dom.tokenList.appendChild(
+    buildTokenRow({
+      title: "⏸️ AIを使わない（0トークン専用）",
+      subtitle: "登録済みキーは保持したままAI通信を停止",
+      active: isAiOff,
+      badgeText: "現在の状態",
+      buttons: isAiOff
+        ? []
+        : [{ label: "AIオフに切替", className: "btn-ghost", onClick: () => switchTokenMode("none") }],
+    })
+  );
+}
 
-  const offActions = el("div", "token-item-actions");
-  if (!isAiOff) {
-    const offBtn = el("button", "btn-ghost", "AIオフに切替");
-    offBtn.type = "button";
-    offBtn.addEventListener("click", () => switchTokenMode("none"));
-    offActions.appendChild(offBtn);
+async function runTokenAction({ url, options, successMsg, errorPrefix, onSuccess = null }) {
+  try {
+    const data = await apiJson(url, options);
+    if (onSuccess) onSuccess(data);
+    renderTokenList(data);
+    await loadTokenStatus({ keepMessage: true });
+    dom.tokenActionMsg.textContent = successMsg;
+  } catch (err) {
+    dom.tokenActionMsg.textContent = `${errorPrefix}: ${err.message}`;
   }
-  offRow.appendChild(offActions);
-  dom.tokenList.appendChild(offRow);
 }
 
 async function activateSavedToken(keyId, label) {
-  try {
-    const data = await apiJson(`/api/tokens/${encodeURIComponent(keyId)}/activate`, {
-      method: "POST",
-    });
-    renderTokenList(data);
-    await loadTokenStatus({ keepMessage: true });
-    dom.tokenActionMsg.textContent = `「${label}」へ切り替えました`;
-  } catch (err) {
-    dom.tokenActionMsg.textContent = `切替エラー: ${err.message}`;
-  }
+  await runTokenAction({
+    url: `/api/tokens/${encodeURIComponent(keyId)}/activate`,
+    options: { method: "POST" },
+    successMsg: `「${label}」へ切り替えました`,
+    errorPrefix: "切替エラー",
+  });
 }
 
 async function deleteSavedToken(keyId, label) {
-  try {
-    const data = await apiJson(`/api/tokens/${encodeURIComponent(keyId)}`, {
-      method: "DELETE",
-    });
-    renderTokenList(data);
-    await loadTokenStatus({ keepMessage: true });
-    dom.tokenActionMsg.textContent = `「${label}」を削除しました`;
-  } catch (err) {
-    dom.tokenActionMsg.textContent = `削除エラー: ${err.message}`;
-  }
+  await runTokenAction({
+    url: `/api/tokens/${encodeURIComponent(keyId)}`,
+    options: { method: "DELETE" },
+    successMsg: `「${label}」を削除しました`,
+    errorPrefix: "削除エラー",
+  });
 }
 
 async function switchTokenMode(mode) {
-  try {
-    const data = await apiJson("/api/tokens/mode", {
-      method: "POST",
-      body: JSON.stringify({ mode }),
-    });
-    renderTokenList(data);
-    await loadTokenStatus({ keepMessage: true });
-    dom.tokenActionMsg.textContent =
+  await runTokenAction({
+    url: "/api/tokens/mode",
+    options: { method: "POST", body: JSON.stringify({ mode }) },
+    successMsg:
       mode === "none"
         ? "AIオフ（0トークン専用）へ切り替えました（登録済みキーは保持されています）"
-        : "環境変数 (.env) のキーへ切り替えました";
-  } catch (err) {
-    dom.tokenActionMsg.textContent = `変更エラー: ${err.message}`;
-  }
+        : "環境変数 (.env) のキーへ切り替えました",
+    errorPrefix: "変更エラー",
+  });
 }
 
 async function loadTokenStatus({ keepMessage = false } = {}) {
@@ -387,6 +374,54 @@ function closeSettingsModal() {
   dom.settingsModal.classList.add("hidden");
 }
 
+function buildChampionChip({
+  info,
+  selected = false,
+  verdict = null,
+  onSelect,
+  onRemove,
+  removeTitle,
+  onAsOpponent = null,
+}) {
+  const verdictCls = verdict === "good" ? " verdict-good" : verdict === "bad" ? " verdict-bad" : "";
+  const chip = el("div", `champ-chip${selected ? " selected" : ""}${verdictCls}`);
+
+  const img = el("img");
+  img.src = info.icon_url;
+  img.alt = info.name_ja;
+  chip.appendChild(img);
+  chip.appendChild(el("span", "", info.name_ja));
+
+  if (verdict === "good") {
+    chip.appendChild(el("span", "chip-badge good", "有利"));
+  } else if (verdict === "bad") {
+    chip.appendChild(el("span", "chip-badge bad", "NG"));
+  }
+
+  if (onAsOpponent) {
+    const asOpp = el("button", "chip-as-opp", "⚔");
+    asOpp.type = "button";
+    asOpp.title = "このチャンピオンを対面として表示（定番対面にも追加）";
+    asOpp.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      await onAsOpponent();
+    });
+    chip.appendChild(asOpp);
+  }
+
+  const rm = el("button", "chip-remove", "×");
+  rm.type = "button";
+  rm.title = removeTitle;
+  rm.addEventListener("click", async (ev) => {
+    ev.stopPropagation();
+    await onRemove();
+  });
+  chip.appendChild(rm);
+
+  chip.addEventListener("click", onSelect);
+  return chip;
+}
+
 function renderRoleDeck() {
   if (!state.profile) return;
   const role = state.profile.active_role;
@@ -405,7 +440,7 @@ function renderRoleDeck() {
     }
   }
 
-  // 自分のロール別ピックプール
+  // 自分のロール別持ちチャンプ
   dom.myPoolChips.innerHTML = "";
   const pool = state.profile.role_pools[role] || [];
   dom.poolCount.textContent = `${pool.length}体`;
@@ -415,45 +450,17 @@ function renderRoleDeck() {
     );
   }
   for (const cid of pool) {
-    const info = getChampionSummary(cid);
-    const verdict = verdictMap.get(cid);
-    const chip = el(
-      "div",
-      `champ-chip${state.selectedMyChampionId === cid ? " selected" : ""}${verdict === "good" ? " verdict-good" : verdict === "bad" ? " verdict-bad" : ""}`
+    dom.myPoolChips.appendChild(
+      buildChampionChip({
+        info: getChampionSummary(cid),
+        selected: state.selectedMyChampionId === cid,
+        verdict: verdictMap.get(cid),
+        onSelect: () => toggleMyChampion(cid),
+        onRemove: () => removeFromRoleList("role_pools", cid),
+        removeTitle: "持ちチャンプから削除",
+        onAsOpponent: () => selectPoolChampAsOpponent(cid),
+      })
     );
-
-    const img = el("img");
-    img.src = info.icon_url;
-    img.alt = info.name_ja;
-    chip.appendChild(img);
-    chip.appendChild(el("span", "", info.name_ja));
-
-    if (verdict === "good") {
-      chip.appendChild(el("span", "chip-badge good", "有利"));
-    } else if (verdict === "bad") {
-      chip.appendChild(el("span", "chip-badge bad", "NG"));
-    }
-
-    const asOpp = el("button", "chip-as-opp", "⚔");
-    asOpp.type = "button";
-    asOpp.title = "このチャンピオンを対面として表示（定番対面にも追加）";
-    asOpp.addEventListener("click", async (ev) => {
-      ev.stopPropagation();
-      await selectPoolChampAsOpponent(cid);
-    });
-    chip.appendChild(asOpp);
-
-    const rm = el("button", "chip-remove", "×");
-    rm.type = "button";
-    rm.title = "持ちチャンプから削除";
-    rm.addEventListener("click", async (ev) => {
-      ev.stopPropagation();
-      await removeFromRoleList("role_pools", cid);
-    });
-    chip.appendChild(rm);
-
-    chip.addEventListener("click", () => toggleMyChampion(cid));
-    dom.myPoolChips.appendChild(chip);
   }
 
   // ロール別の定番対面
@@ -466,29 +473,15 @@ function renderRoleDeck() {
     );
   }
   for (const cid of opponents) {
-    const info = getChampionSummary(cid);
-    const chip = el(
-      "div",
-      `champ-chip${state.selectedOpponentId === cid ? " selected" : ""}`
+    dom.opponentChips.appendChild(
+      buildChampionChip({
+        info: getChampionSummary(cid),
+        selected: state.selectedOpponentId === cid,
+        onSelect: () => selectOpponent(cid),
+        onRemove: () => removeFromRoleList("role_opponents", cid),
+        removeTitle: "定番対面から削除",
+      })
     );
-
-    const img = el("img");
-    img.src = info.icon_url;
-    img.alt = info.name_ja;
-    chip.appendChild(img);
-    chip.appendChild(el("span", "", info.name_ja));
-
-    const rm = el("button", "chip-remove", "×");
-    rm.type = "button";
-    rm.title = "定番対面から削除";
-    rm.addEventListener("click", async (ev) => {
-      ev.stopPropagation();
-      await removeFromRoleList("role_opponents", cid);
-    });
-    chip.appendChild(rm);
-
-    chip.addEventListener("click", () => selectOpponent(cid));
-    dom.opponentChips.appendChild(chip);
   }
 
   requestAnimationFrame(updateAllStripOverflowIndicators);
@@ -707,9 +700,11 @@ async function refreshCurrentMatchup() {
   if (!state.selectedOpponentId) return;
   dom.btnRefresh.disabled = true;
   const origText = dom.btnRefresh.textContent;
-  dom.btnRefresh.textContent = "分析中...";
+  dom.btnRefresh.textContent = "分析中…";
 
-  const loading = appendLoadingMessage(dom.chatLog);
+  const champName = state.currentOverview?.champion?.name_ja || state.selectedOpponentId;
+  const loading = appendLoadingMessage(dom.chatLog, `${champName} の対策をAIで分析中`);
+  const retryFn = () => refreshCurrentMatchup();
   try {
     const params = new URLSearchParams({
       role: state.profile?.active_role || "MID",
@@ -719,14 +714,25 @@ async function refreshCurrentMatchup() {
       `/api/matchups/${encodeURIComponent(state.selectedOpponentId)}/refresh?${params.toString()}`,
       { method: "POST" }
     );
-    renderCoachMessage(loading, res);
+    renderCoachMessage(loading, res, { onRetry: retryFn, onOpenSettings: openSettingsModal });
     await loadOverview(state.selectedOpponentId);
     await refreshUsage();
   } catch (err) {
-    renderCoachMessage(loading, { mode: "error", summary_text: err.message });
+    renderCoachMessage(
+      loading,
+      {
+        mode: "error",
+        error_code: err.code || "network",
+        error_retryable: typeof err.retryable === "boolean" ? err.retryable : true,
+        summary_text: err.message,
+      },
+      { onRetry: retryFn, onOpenSettings: openSettingsModal }
+    );
   } finally {
     dom.btnRefresh.disabled = false;
-    dom.btnRefresh.textContent = origText;
+    if (dom.btnRefresh.textContent === "分析中…") {
+      dom.btnRefresh.textContent = origText;
+    }
   }
 }
 
@@ -734,8 +740,12 @@ async function sendCoachQuery(message, { forceAi = false } = {}) {
   const trimmed = message.trim();
   if (!trimmed && !state.selectedOpponentId) return;
 
+  const submitBtn = dom.coachForm.querySelector('button[type="submit"]');
+  if (submitBtn) submitBtn.disabled = true;
+
   appendUserMessage(dom.chatLog, trimmed || "選択中の対面を分析");
-  const loading = appendLoadingMessage(dom.chatLog);
+  const loading = appendLoadingMessage(dom.chatLog, "分析中");
+  const retryFn = () => sendCoachQuery(trimmed, { forceAi });
 
   try {
     const res = await apiJson("/api/coach", {
@@ -750,14 +760,25 @@ async function sendCoachQuery(message, { forceAi = false } = {}) {
         use_web_search: dom.toggleWebSearch.checked,
       }),
     });
-    renderCoachMessage(loading, res);
+    renderCoachMessage(loading, res, { onRetry: retryFn, onOpenSettings: openSettingsModal });
     if (res.opponent) {
       state.selectedOpponentId = res.opponent.id;
       await loadOverview(res.opponent.id);
     }
     await refreshUsage();
   } catch (err) {
-    renderCoachMessage(loading, { mode: "error", summary_text: err.message });
+    renderCoachMessage(
+      loading,
+      {
+        mode: "error",
+        error_code: err.code || "network",
+        error_retryable: typeof err.retryable === "boolean" ? err.retryable : true,
+        summary_text: err.message,
+      },
+      { onRetry: retryFn, onOpenSettings: openSettingsModal }
+    );
+  } finally {
+    if (submitBtn) submitBtn.disabled = false;
   }
 }
 
@@ -1052,19 +1073,19 @@ function bindEvents() {
     const label = dom.tokenLabelInput.value.trim();
     const apiKey = dom.tokenKeyInput.value.trim();
     if (!label || !apiKey) return;
-    try {
-      const data = await apiJson("/api/tokens", {
+    await runTokenAction({
+      url: "/api/tokens",
+      options: {
         method: "POST",
         body: JSON.stringify({ label, api_key: apiKey, activate: true }),
-      });
-      dom.tokenLabelInput.value = "";
-      dom.tokenKeyInput.value = "";
-      renderTokenList(data);
-      await loadTokenStatus({ keepMessage: true });
-      dom.tokenActionMsg.textContent = `APIキー「${label}」を追加して切り替えました`;
-    } catch (err) {
-      dom.tokenActionMsg.textContent = `追加エラー: ${err.message}`;
-    }
+      },
+      successMsg: `APIキー「${label}」を追加して切り替えました`,
+      errorPrefix: "追加エラー",
+      onSuccess: () => {
+        dom.tokenLabelInput.value = "";
+        dom.tokenKeyInput.value = "";
+      },
+    });
   });
 
   dom.quickPrompts.querySelectorAll(".prompt-pill").forEach((pill) => {

@@ -1,9 +1,15 @@
-"""google-genai SDK 直接呼び出しによる最小トークンAIサービス（1往復・Structured Output）。"""
+"""google-genai SDK 直接呼び出しによる最小トークンAIサービス（1往復・Structured Output）。
+
+エラー分類と自動リトライは app.errors.execute_with_retry に委譲し、
+このモジュールは Gemini API 呼び出しとトークン集計の責務のみを持つ。
+"""
 
 from __future__ import annotations
 
 import json
 import re
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TypeVar
 
@@ -15,6 +21,7 @@ from app.coach.analyzer import compress_champion_context
 from app.coach.prompts import CUSTOM_ADVICE_SYSTEM_PROMPT, MATCHUP_SYSTEM_PROMPT
 from app.config import AppConfig
 from app.data.store import LocalStore
+from app.errors import AIUnavailableError, AppError, execute_with_retry
 from app.models import (
     ChampionDetail,
     CoachAdviceStructured,
@@ -22,12 +29,10 @@ from app.models import (
     MatchupRecord,
 )
 
+__all__ = ["AIUnavailableError", "GeminiCoachService", "TokenCounts"]
+
 TModel = TypeVar("TModel", bound=BaseModel)
 _JSON_BLOCK_RE = re.compile(r"\{.*\}", re.DOTALL)
-
-
-class AIUnavailableError(RuntimeError):
-    """APIキー未設定やネットワーク不可などでAI呼び出しが実行できない場合の例外。"""
 
 
 @dataclass
@@ -40,9 +45,18 @@ class TokenCounts:
 class GeminiCoachService:
     """最小トークンで単発Structured Outputを実行し、消費トークンをSQLiteに記録する。"""
 
-    def __init__(self, config: AppConfig, store: LocalStore) -> None:
+    def __init__(
+        self,
+        config: AppConfig,
+        store: LocalStore,
+        *,
+        sleep_fn: Callable[[float], None] = time.sleep,
+        max_transient_retries: int = 2,
+    ) -> None:
         self.config = config
         self.store = store
+        self._sleep = sleep_fn
+        self._max_transient_retries = max_transient_retries
         self._client: genai.Client | None = None
         self._client_key: str | None = None
 
@@ -53,9 +67,12 @@ class GeminiCoachService:
         if not api_key:
             self._client = None
             self._client_key = None
-            raise AIUnavailableError(
+            raise AppError(
                 "有効な Gemini APIキー が設定されていないためAI分析を実行できません。"
-                "ヘッダーの「⚙️ 設定」からAPIキーを追加・切替してください（0トークン機能はそのまま利用可能です）。"
+                "「⚙️ 設定」からAPIキーを追加・切替してください（0トークン機能はそのまま利用可能です）。",
+                code="no_key",
+                retryable=False,
+                http_status=401,
             )
         if self._client is not None and self._client_key == api_key:
             return self._client
@@ -94,32 +111,35 @@ class GeminiCoachService:
         if use_web_search:
             config_kwargs["tools"] = [types.Tool(google_search=types.GoogleSearch())]
 
-        try:
-            response = client.models.generate_content(
-                model=model_name,
-                contents=user_prompt,
-                config=types.GenerateContentConfig(**config_kwargs),
+        def _invoke(contents: str, cfg: types.GenerateContentConfig):
+            return execute_with_retry(
+                lambda: client.models.generate_content(
+                    model=model_name,
+                    contents=contents,
+                    config=cfg,
+                ),
+                max_retries=self._max_transient_retries,
+                sleep_fn=self._sleep,
             )
-        except Exception as first_exc:
-            if not use_web_search:
-                raise self._wrap_api_error(first_exc) from first_exc
-            # 一部モデル/エンドポイントで Google Search + JSON Schema 併用が非対応の場合のフォールバック
+
+        try:
+            response = _invoke(user_prompt, types.GenerateContentConfig(**config_kwargs))
+        except AppError as err:
+            # Google Search + JSON Schema 併用が非対応の場合のみテキストJSON抽出へフォールバック
+            if not use_web_search or err.code != "bad_request":
+                raise
             schema_hint = json.dumps(schema.model_json_schema(), ensure_ascii=False)
             fallback_prompt = (
                 f"{user_prompt}\n\n以下のJSONスキーマに厳密に従う単一のJSONオブジェクトのみを出力せよ:\n{schema_hint}"
             )
-            try:
-                response = client.models.generate_content(
-                    model=model_name,
-                    contents=fallback_prompt,
-                    config=types.GenerateContentConfig(
-                        system_instruction=system_prompt,
-                        temperature=0.2,
-                        tools=[types.Tool(google_search=types.GoogleSearch())],
-                    ),
-                )
-            except Exception as second_exc:
-                raise self._wrap_api_error(second_exc) from second_exc
+            response = _invoke(
+                fallback_prompt,
+                types.GenerateContentConfig(
+                    system_instruction=system_prompt,
+                    temperature=0.2,
+                    tools=[types.Tool(google_search=types.GoogleSearch())],
+                ),
+            )
 
         tokens = self._extract_tokens(response)
         self.store.record_token_usage(
@@ -140,32 +160,17 @@ class GeminiCoachService:
             try:
                 return schema.model_validate_json(m.group(0)), tokens
             except Exception as parse_exc:
-                raise AIUnavailableError(
-                    f"AIの応答形式を解析できませんでした。もう一度お試しください（詳細: {parse_exc}）"
+                raise AppError(
+                    f"AIの応答形式を解析できませんでした。もう一度お試しください（詳細: {parse_exc}）",
+                    code="parse_error",
+                    retryable=True,
+                    http_status=502,
                 ) from parse_exc
-        raise AIUnavailableError(
-            f"AIから有効な応答が得られませんでした（応答先頭: {raw_text[:120]}）"
-        )
-
-    @staticmethod
-    def _wrap_api_error(exc: Exception) -> AIUnavailableError:
-        """Gemini API 例外をユーザーが対処しやすい日本語メッセージへ変換する。"""
-        msg = str(exc)
-        low = msg.lower()
-        if "api_key_invalid" in low or "api key not valid" in low or "401" in low:
-            return AIUnavailableError(
-                "Gemini APIキー が無効です。「⚙️ 設定」から正しい APIキー を追加・切替してください。"
-            )
-        if "429" in low or "resource_exhausted" in low or "quota" in low:
-            return AIUnavailableError(
-                "Gemini API の利用上限（クォータ / レート制限）に達しました。少し待つか別キーへ切り替えてください。"
-            )
-        if "404" in low or "not_found" in low:
-            return AIUnavailableError(
-                f"指定モデルが利用できませんでした（詳細: {msg[:180]}）。"
-            )
-        return AIUnavailableError(
-            f"AI呼び出し中にエラーが発生しました（{type(exc).__name__}: {msg[:180]}）。"
+        raise AppError(
+            f"AIから有効な応答が得られませんでした（応答先頭: {raw_text[:120]}）",
+            code="empty_response",
+            retryable=True,
+            http_status=502,
         )
 
     def generate_matchup(
@@ -217,7 +222,6 @@ class GeminiCoachService:
         if my_champion:
             context_lines.append(f"自軍ピック候補: {compress_champion_context(my_champion)}")
 
-        # 対面・自軍以外に言及されたチャンピオン（例: 敵JG・味方JG）のみ追加
         seen_ids = {c.id for c in (opponent, my_champion) if c}
         for champ in mentioned_champions:
             if champ.id not in seen_ids:

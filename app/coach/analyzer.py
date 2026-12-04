@@ -120,7 +120,7 @@ def evaluate_pool_matches(
 
     items: list[PoolMatchItem] = []
     for raw_id in pool_ids:
-        cid = ddragon.resolver.resolve(raw_id) or raw_id.strip().lower()
+        cid = ddragon.resolver.resolve_or_lower(raw_id)
         summary = ddragon.get_summary(cid)
         if cid in good_ids:
             verdict = "good"
@@ -145,6 +145,24 @@ def evaluate_pool_matches(
     order = {"good": 0, "neutral": 1, "bad": 2}
     items.sort(key=lambda item: order[item.verdict])
     return items
+
+
+def _find_long_cd_skills(
+    detail: ChampionDetail,
+    *,
+    min_cd: float = 14.0,
+    include_name: bool = False,
+) -> list[str]:
+    """Q/W/E から序盤CDが min_cd 秒以上の重いスキルを抽出する。"""
+    found: list[str] = []
+    for sk in detail.skills:
+        if sk.key not in ("Q", "W", "E"):
+            continue
+        cd1 = _extract_level1_cd(sk.cooldown)
+        if cd1 is not None and cd1 >= min_cd:
+            label = f"{sk.key}「{sk.name}」({sk.cooldown})" if include_name else f"{sk.key}({sk.cooldown})"
+            found.append(label)
+    return found
 
 
 def build_head_to_head(
@@ -191,23 +209,13 @@ def build_head_to_head(
         )
 
     # 相手の長い序盤CDスキル（14秒以上）を自動抽出して狙い目として提示
-    long_opp_skills = []
-    for sk in opponent.skills:
-        if sk.key in ("Q", "W", "E"):
-            cd1 = _extract_level1_cd(sk.cooldown)
-            if cd1 is not None and cd1 >= 14:
-                long_opp_skills.append(f"{sk.key}「{sk.name}」({sk.cooldown})")
+    long_opp_skills = _find_long_cd_skills(opponent, include_name=True)
     if long_opp_skills:
         notes.append(
             f"{opponent.name_ja}の長い基本スキルCD: {', '.join(long_opp_skills)} → 使用直後が反撃ウィンドウ。"
         )
 
-    my_long_skills = []
-    for sk in my_champ.skills:
-        if sk.key in ("Q", "W", "E"):
-            cd1 = _extract_level1_cd(sk.cooldown)
-            if cd1 is not None and cd1 >= 14:
-                my_long_skills.append(f"{sk.key}({sk.cooldown})")
+    my_long_skills = _find_long_cd_skills(my_champ, include_name=False)
     if my_long_skills:
         notes.append(
             f"自軍の重いCD管理: {', '.join(my_long_skills)} を空振りした直後は下がって待つ。"

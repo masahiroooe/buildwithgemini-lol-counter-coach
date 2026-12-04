@@ -247,23 +247,83 @@ export function appendUserMessage(logEl, text) {
   logEl.scrollTop = logEl.scrollHeight;
 }
 
-export function appendLoadingMessage(logEl) {
+export function appendLoadingMessage(logEl, label = "分析中") {
   const wrap = el("div", "chat-msg agent");
-  wrap.appendChild(el("div", "chat-meta", "COACH"));
-  const bubble = el("div", "chat-bubble", "分析中...");
+  const meta = el("div", "chat-meta");
+  meta.appendChild(el("span", "", "COACH"));
+  meta.appendChild(el("span", "mode-badge ai", "通信中"));
+  wrap.appendChild(meta);
+
+  const bubble = el("div", "chat-bubble loading-bubble");
+  const row = el("div", "loading-row");
+  row.appendChild(el("span", "hex-spinner"));
+
+  const title = el("span", "loading-title");
+  title.appendChild(document.createTextNode(label));
+  const dots = el("span", "loading-dots");
+  dots.appendChild(el("span"));
+  dots.appendChild(el("span"));
+  dots.appendChild(el("span"));
+  title.appendChild(dots);
+  row.appendChild(title);
+
+  const elapsedEl = el("span", "loading-elapsed", "0秒");
+  row.appendChild(elapsedEl);
+  bubble.appendChild(row);
+
+  bubble.appendChild(el("div", "loading-bar"));
+  const hintEl = el("div", "loading-hint", "応答を待っています…");
+  bubble.appendChild(hintEl);
+
   wrap.appendChild(bubble);
   logEl.appendChild(wrap);
   logEl.scrollTop = logEl.scrollHeight;
+
+  const startedAt = Date.now();
+  wrap._loadingTimer = window.setInterval(() => {
+    const sec = Math.floor((Date.now() - startedAt) / 1000);
+    elapsedEl.textContent = `${sec}秒`;
+    if (sec >= 15) {
+      hintEl.textContent =
+        "Gemini サーバーが混雑している可能性があります（自動リトライ中…）";
+    } else if (sec >= 6) {
+      hintEl.textContent =
+        "AI が回答を生成しています（混雑時は 15〜30 秒ほどかかることがあります）";
+    }
+  }, 500);
+
   return wrap;
 }
 
-export function renderCoachMessage(wrap, res) {
+const ERROR_BADGE_LABELS = {
+  no_key: "APIキー未設定",
+  auth: "認証エラー",
+  permission: "認可・権限エラー",
+  not_found: "モデル未検出",
+  bad_request: "リクエスト不正",
+  payload_too_large: "入力過大",
+  safety: "安全性ブロック",
+  rate_limit: "利用制限",
+  overloaded: "一時混雑",
+  timeout: "タイムアウト",
+  server_error: "サーバー障害",
+  network: "通信エラー",
+};
+
+const SETTINGS_ACTION_ERROR_CODES = new Set(["no_key", "auth", "permission", "rate_limit"]);
+
+export function renderCoachMessage(wrap, res, { onRetry = null, onOpenSettings = null } = {}) {
+  if (wrap._loadingTimer) {
+    window.clearInterval(wrap._loadingTimer);
+    wrap._loadingTimer = null;
+  }
   wrap.innerHTML = "";
   const meta = el("div", "chat-meta");
   meta.appendChild(el("span", "", "COACH"));
 
   if (res.mode === "error") {
-    meta.appendChild(el("span", "mode-badge err", "エラー"));
+    const errLabel = ERROR_BADGE_LABELS[res.error_code] || "エラー";
+    meta.appendChild(el("span", "mode-badge err", errLabel));
   } else if (res.used_ai) {
     const tokLabel = `🤖 AI分析（${res.tokens_used} トークン）`;
     meta.appendChild(el("span", "mode-badge ai", tokLabel));
@@ -306,6 +366,26 @@ export function renderCoachMessage(wrap, res) {
     addSection("🗺️ マクロ・集団戦", res.advice.macro_tips);
   } else {
     bubble.textContent = res.summary_text || "データを更新しました。左ペインをご確認ください。";
+  }
+
+  if (res.mode === "error") {
+    const retryRow = el("div", "retry-row");
+    const canRetry = res.error_retryable !== false && typeof onRetry === "function";
+    if (canRetry) {
+      const retryBtn = el("button", "btn-outline", "🔄 もう一度試す");
+      retryBtn.type = "button";
+      retryBtn.addEventListener("click", () => onRetry());
+      retryRow.appendChild(retryBtn);
+    }
+    if (SETTINGS_ACTION_ERROR_CODES.has(res.error_code) && typeof onOpenSettings === "function") {
+      const setBtn = el("button", "btn-ghost", "⚙️ APIキー設定を開く");
+      setBtn.type = "button";
+      setBtn.addEventListener("click", () => onOpenSettings());
+      retryRow.appendChild(setBtn);
+    }
+    if (retryRow.childNodes.length > 0) {
+      bubble.appendChild(retryRow);
+    }
   }
 
   wrap.appendChild(bubble);

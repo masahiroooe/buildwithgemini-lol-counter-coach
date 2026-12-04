@@ -267,6 +267,21 @@ class ChampionResolver:
 
         return None
 
+    def resolve_or_lower(self, raw_name: str) -> str:
+        """解決できれば正規champion_id、できなければ小文字トリム文字列を返す。"""
+        return self.resolve(raw_name) or raw_name.strip().lower()
+
+    def resolve_role_map(
+        self, role_map: dict[str, list[str]] | None
+    ) -> dict[str, list[str]] | None:
+        """ロール別チャンピオン名辞書（日本語混在可）を正規ID一覧へ一括変換する。"""
+        if role_map is None:
+            return None
+        return {
+            role: [self.resolve_or_lower(c) for c in champs if c.strip()]
+            for role, champs in role_map.items()
+        }
+
     def extract_champions(self, text: str) -> list[str]:
         """文章中から言及されているチャンピオンIDを出現順（重複排除）で抽出する。"""
         # 記号のみ削除しつつ空白は区切りとして保持することで、英字と日本語で同一座標系を使う

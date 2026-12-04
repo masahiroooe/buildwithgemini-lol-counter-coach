@@ -9,6 +9,7 @@ from app.coach.analyzer import evaluate_freshness
 from app.coach.router import CoachRouter
 from app.data.ddragon import DataDragonClient
 from app.data.store import LocalStore
+from app.errors import AppError, classify_error, execute_with_retry, is_transient_error
 from app.models import (
     CoachAdviceStructured,
     CoachRequest,
@@ -194,3 +195,89 @@ def test_ai_exception_returns_error_response_cleanly(tmp_path: Path) -> None:
     )
     assert res2.mode == "error"
     assert "429" in res2.summary_text
+
+
+def test_execute_with_retry_on_503_and_wraps_message() -> None:
+    """503 UNAVAILABLE の一時エラーは自動リトライし、上限超過時は分かりやすい日本語エラーにする。"""
+    sleeps: list[float] = []
+    state = {"calls": 0}
+
+    def flaky_call():
+        state["calls"] += 1
+        if state["calls"] <= 2:
+            raise RuntimeError("503 UNAVAILABLE: This model is currently experiencing high demand.")
+        return "OK"
+
+    result = execute_with_retry(flaky_call, max_retries=2, sleep_fn=sleeps.append)
+    assert result == "OK"
+    assert state["calls"] == 3
+    assert sleeps == [1.5, 3.0]
+
+    # 503 ラップ文言チェック
+    wrapped = classify_error(RuntimeError("503 UNAVAILABLE high demand"))
+    assert isinstance(wrapped, AppError)
+    assert wrapped.code == "overloaded"
+    assert wrapped.retryable is True
+    assert "503" in str(wrapped)
+    assert "混雑" in str(wrapped)
+
+
+def test_http_error_classification_and_non_retryable_does_not_retry() -> None:
+    """認証/認可/不正入力などはリトライせず即分類され、一時障害のみリトライ対象になることを検証。"""
+
+    class FakeHttpError(Exception):
+        def __init__(self, code: int, status: str, message: str) -> None:
+            super().__init__(f"{code} {status}: {message}")
+            self.code = code
+            self.status = status
+
+    # 1. リトライしてはいけないエラー群（retryable=False & is_transient_error=False）
+    non_retry_cases = [
+        (FakeHttpError(401, "UNAUTHENTICATED", "invalid key"), "auth"),
+        (FakeHttpError(400, "INVALID_ARGUMENT", "API_KEY_INVALID"), "auth"),
+        (FakeHttpError(403, "PERMISSION_DENIED", "forbidden"), "permission"),
+        (FakeHttpError(404, "NOT_FOUND", "model not found"), "not_found"),
+        (FakeHttpError(400, "INVALID_ARGUMENT", "bad request"), "bad_request"),
+        (FakeHttpError(413, "INVALID_ARGUMENT", "payload too large"), "payload_too_large"),
+        (RuntimeError("Response blocked due to SAFETY"), "safety"),
+    ]
+    for exc, expected_code in non_retry_cases:
+        assert is_transient_error(exc) is False
+        wrapped = classify_error(exc)
+        assert wrapped.code == expected_code
+        assert wrapped.retryable is False
+
+    # 2. リトライすべき一時障害エラー群（retryable=True & is_transient_error=True）
+    retry_cases = [
+        (FakeHttpError(408, "DEADLINE_EXCEEDED", "request timeout"), "timeout"),
+        (FakeHttpError(429, "RESOURCE_EXHAUSTED", "rate limit"), "rate_limit"),
+        (FakeHttpError(500, "INTERNAL", "internal error"), "server_error"),
+        (FakeHttpError(502, "BAD_GATEWAY", "bad gateway"), "server_error"),
+        (FakeHttpError(503, "UNAVAILABLE", "high demand"), "overloaded"),
+        (FakeHttpError(504, "DEADLINE_EXCEEDED", "gateway timeout"), "timeout"),
+        (TimeoutError("read timed out"), "timeout"),
+        (ConnectionError("connection reset by peer"), "network"),
+    ]
+    for exc, expected_code in retry_cases:
+        assert is_transient_error(exc) is True
+        wrapped = classify_error(exc)
+        assert wrapped.code == expected_code
+        assert wrapped.retryable is True
+
+    # 3. 403 認可エラーは実際にリトライされない（1回で即 AppError として終了）
+    sleeps: list[float] = []
+    calls = {"n": 0}
+
+    def forbidden_call():
+        calls["n"] += 1
+        raise FakeHttpError(403, "PERMISSION_DENIED", "region not supported")
+
+    try:
+        execute_with_retry(forbidden_call, max_retries=2, sleep_fn=sleeps.append)
+        raise AssertionError("Expected AppError")
+    except AppError as err:
+        assert err.code == "permission"
+        assert err.retryable is False
+
+    assert calls["n"] == 1
+    assert sleeps == []

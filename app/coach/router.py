@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import re
 
-from app.coach.ai_service import AIUnavailableError, GeminiCoachService
+from app.coach.ai_service import GeminiCoachService
 from app.coach.analyzer import (
     build_head_to_head,
     evaluate_freshness,
@@ -14,6 +15,7 @@ from app.coach.analyzer import (
 from app.data.champion_resolver import normalize_key
 from app.data.ddragon import DataDragonClient
 from app.data.store import LocalStore
+from app.errors import classify_error
 from app.models import (
     ChampionDetail,
     ChampionOverviewResponse,
@@ -23,6 +25,26 @@ from app.models import (
     MatchupRecord,
     RoleType,
 )
+
+
+def _coach_error_boundary(method):
+    """CoachRouter の公開メソッドを外側から包み、全例外を統一 CoachResponse(mode='error') へ変換する。"""
+
+    @functools.wraps(method)
+    def wrapper(self: CoachRouter, *args, **kwargs) -> CoachResponse:
+        try:
+            return method(self, *args, **kwargs)
+        except Exception as exc:
+            err = classify_error(exc)
+            return CoachResponse(
+                mode="error",
+                patch_version=self.ddragon.latest_patch,
+                summary_text=err.message,
+                error_code=err.code,
+                error_retryable=err.retryable,
+            )
+
+    return wrapper
 
 # 個別状況・複合分析を示唆するキーワード（これらがあれば定型0トークンではなくAI相談へ）
 _COMPLEX_QUERY_RE = re.compile(
@@ -87,6 +109,7 @@ class CoachRouter:
             head_to_head=head_to_head,
         )
 
+    @_coach_error_boundary
     def refresh_matchup(
         self,
         champion_query: str,
@@ -101,23 +124,16 @@ class CoachRouter:
                 mode="error",
                 summary_text=f"チャンピオン '{champion_query}' が見つかりませんでした。",
                 patch_version=self.ddragon.latest_patch,
+                error_code="bad_request",
+                error_retryable=False,
             )
 
         profile = self.store.get_profile()
         active_role: RoleType = role_hint or profile.active_role
 
-        try:
-            payload, tokens = self.ai_service.generate_matchup(
-                opponent, role_hint=active_role, use_web_search=use_web_search
-            )
-        except Exception as exc:
-            return CoachResponse(
-                mode="error",
-                patch_version=opponent.patch_version,
-                active_role=active_role,
-                opponent=opponent,
-                summary_text=str(exc),
-            )
+        payload, tokens = self.ai_service.generate_matchup(
+            opponent, role_hint=active_role, use_web_search=use_web_search
+        )
 
         # 推奨とNGの万一の重複をコード側でも除外
         rec_set = {normalize_key(c) for c in payload.recommended_counters}
@@ -207,6 +223,7 @@ class CoachRouter:
         )
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
+    @_coach_error_boundary
     def handle_coach_request(self, req: CoachRequest) -> CoachResponse:
         """メインのハイブリッド相談処理。定型は0トークン、個別判断のみ最小トークンAIへ。"""
         self.ddragon.check_patch(force=False)
@@ -367,31 +384,17 @@ class CoachRouter:
 
         pool_names = [self.ddragon.resolver.ja_name(cid) for cid in pool_ids]
 
-        try:
-            advice, tokens = self.ai_service.generate_custom_advice(
-                question=question,
-                active_role=active_role,
-                pool_names=pool_names,
-                mentioned_champions=mentioned_details,
-                opponent=opponent,
-                my_champion=my_champ,
-                existing_matchup=matchup,
-                rank_tier=profile.rank_tier,
-                use_web_search=req.use_web_search,
-            )
-        except Exception as exc:
-            return CoachResponse(
-                mode="error",
-                patch_version=patch,
-                active_role=active_role,
-                opponent=opponent,
-                my_champion=my_champ,
-                matchup=matchup,
-                freshness=freshness,
-                pool_matches=pool_matches,
-                head_to_head=head_to_head,
-                summary_text=str(exc),
-            )
+        advice, tokens = self.ai_service.generate_custom_advice(
+            question=question,
+            active_role=active_role,
+            pool_names=pool_names,
+            mentioned_champions=mentioned_details,
+            opponent=opponent,
+            my_champion=my_champ,
+            existing_matchup=matchup,
+            rank_tier=profile.rank_tier,
+            use_web_search=req.use_web_search,
+        )
 
         self.store.set_ai_cache(cache_key, advice.model_dump(), patch_version=patch)
         return CoachResponse(

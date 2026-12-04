@@ -68,6 +68,7 @@ def test_zero_token_endpoints_and_role_profile(tmp_path: Path) -> None:
     assert client.get("/api/health").status_code == 200
     assert client.get("/").status_code == 200
     assert client.get("/styles.css").status_code == 200
+    assert client.get("/api.js").status_code == 200
     assert client.get("/app.js").status_code == 200
 
     # チャンピオン一覧
@@ -190,3 +191,28 @@ def test_local_shutdown_endpoint_invokes_hook(tmp_path: Path) -> None:
     assert res.status_code == 200
     assert res.json()["status"] == "shutting_down"
     assert called["count"] == 1
+
+
+def test_global_exception_handler_returns_unified_json(tmp_path: Path) -> None:
+    """想定外例外が起きてもプレーンテキスト500にならず統一JSONで返ることを検証。"""
+    cfg = AppConfig(data_dir=tmp_path / "data")
+    dd = DataDragonClient(
+        cache_dir=cfg.ddragon_cache_dir,
+        ttl_hours=24,
+        fetcher=lambda _url: (_ for _ in ()).throw(RuntimeError("offline")),
+    )
+    store = LocalStore(db_path=cfg.db_path)
+
+    def _broken_summary():
+        raise ConnectionError("network down")
+
+    store.get_token_usage_summary = _broken_summary  # type: ignore[method-assign]
+    app = create_app(config=cfg, ddragon=dd, store=store, ai_service=StubAIService())
+
+    client = TestClient(app, raise_server_exceptions=False)
+    resp = client.get("/api/usage")
+    assert resp.status_code == 503
+    body = resp.json()
+    assert body["error_code"] == "network"
+    assert body["error_retryable"] is True
+    assert "ネットワーク" in body["detail"]
