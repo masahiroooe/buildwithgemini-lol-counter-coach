@@ -1,39 +1,32 @@
-"""個人PCローカル実行向けの一本化FastAPIサーバー（REST API + 静的フロントエンド配信）。"""
+"""個人PCローカル実行向けの統合ゲートウェイ / BFF サーバー。
+
+既定では全4サービス（catalog / profile / draft / coach）を同一プロセス内で実行する。
+環境変数 `*_SERVICE_URL` が設定されたサービスは、別プロセス・別ポートの独立サービスへ
+HTTPプロキシ転送へ自動切替される。
+"""
 
 from __future__ import annotations
 
 import atexit
 import os
-import signal
-import threading
 from collections.abc import Callable
 
-from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
 
+from app.api import install_error_handlers
+from app.api.catalog_api import CATALOG_ROUTES, build_catalog_router
+from app.api.coach_api import COACH_ROUTES, build_coach_router
+from app.api.draft_api import DRAFT_ROUTES, build_draft_router
+from app.api.profile_api import PROFILE_ROUTES, build_profile_router
+from app.api.proxy import HttpForwarder, create_proxy_router
+from app.api.system_api import build_system_router
 from app.coach.ai_service import GeminiCoachService
 from app.coach.router import CoachRouter
 from app.config import AppConfig, load_config
 from app.data.ddragon import DataDragonClient
 from app.data.store import LocalStore
-from app.errors import AppError, classify_error
-from app.models import (
-    ApiKeyCreateRequest,
-    ApiKeyListResponse,
-    ApiKeyModeRequest,
-    ChampionOverviewResponse,
-    CoachRequest,
-    CoachResponse,
-    MatchupRecord,
-    MatchupUpsertRequest,
-    PatchCheckResponse,
-    RoleType,
-    TokenStatusResponse,
-    TokenUsageSummary,
-    UserProfile,
-    UserProfileUpdate,
-)
+from app.services import CatalogService, CoachService, DraftService, ProfileService
 
 
 def create_app(
@@ -43,8 +36,9 @@ def create_app(
     store: LocalStore | None = None,
     ai_service: GeminiCoachService | None = None,
     shutdown_hook: Callable[[], None] | None = None,
+    proxy_forwarder: HttpForwarder | None = None,
 ) -> FastAPI:
-    """テスト時の依存性注入にも対応したFastAPIアプリケーションファクトリ。"""
+    """テスト時の依存性注入と分離サービスプロキシの両方に対応したアプリファクトリ。"""
     cfg = config or load_config()
     dd = ddragon or DataDragonClient(
         cache_dir=cfg.ddragon_cache_dir,
@@ -56,210 +50,68 @@ def create_app(
         ai_cache_ttl_days=cfg.ai_cache_ttl_days,
     )
     ai = ai_service or GeminiCoachService(config=cfg, store=st)
-    router = CoachRouter(ddragon=dd, store=st, ai_service=ai)
+    coach_router = CoachRouter(ddragon=dd, store=st, ai_service=ai)
+
+    catalog_svc = CatalogService(config=cfg, ddragon=dd, store=st)
+    profile_svc = ProfileService(config=cfg, store=st, resolver=dd.resolver)
+    draft_svc = DraftService(store=st, resolver=dd.resolver)
+    coach_svc = CoachService(ddragon=dd, store=st, router=coach_router)
 
     fastapi_app = FastAPI(
-        title="LoL Counter Coach (Local)",
-        description="0トークン定型処理優先・最小トークンAI分析の個人PC向けLoLカウンターコーチ",
-        version="0.2.0",
+        title="LoL Counter Coach (Local Gateway)",
+        description="0トークン定型処理優先・サービス分離対応のLoLカウンターコーチ",
+        version="0.3.0",
     )
 
     fastapi_app.state.config = cfg
     fastapi_app.state.ddragon = dd
     fastapi_app.state.store = st
-    fastapi_app.state.router = router
+    fastapi_app.state.router = coach_router
+    fastapi_app.state.services = {
+        "catalog": catalog_svc,
+        "profile": profile_svc,
+        "draft": draft_svc,
+        "coach": coach_svc,
+    }
 
-    # 全APIエンドポイントを外側から包み込むグローバル例外ハンドラ（常に統一JSONで返却）
-    @fastapi_app.exception_handler(AppError)
-    async def _handle_app_error(_request: Request, exc: AppError) -> JSONResponse:
-        return JSONResponse(status_code=exc.http_status, content=exc.to_dict())
+    install_error_handlers(fastapi_app)
 
-    @fastapi_app.exception_handler(Exception)
-    async def _handle_unexpected_error(_request: Request, exc: Exception) -> JSONResponse:
-        err = classify_error(exc)
-        return JSONResponse(status_code=err.http_status, content=err.to_dict())
+    @fastapi_app.middleware("http")
+    async def _no_cache_local_assets(request: Request, call_next):
+        response = await call_next(request)
+        path = request.url.path
+        if path == "/" or path.endswith((".html", ".js", ".css")):
+            response.headers["Cache-Control"] = "no-store"
+        return response
 
-    @fastapi_app.get("/api/health")
-    def health() -> dict:
-        active_key, source, label, _ = st.resolve_active_api_key(
-            env_key=cfg.gemini_api_key
+    # システム共通ルート（health / shutdown）
+    fastapi_app.include_router(
+        build_system_router(
+            config=cfg, ddragon=dd, store=st, shutdown_hook=shutdown_hook
         )
-        return {
-            "status": "ok",
-            "latest_patch": dd.latest_patch,
-            "ai_configured": bool(active_key),
-            "active_token_source": source,
-            "active_token_label": label,
-            "model": cfg.gemini_model,
-        }
+    )
 
-    @fastapi_app.get("/api/champions")
-    def list_champions() -> dict:
-        champions = dd.list_champions()
-        registered_ids = {m.champion_id for m in st.list_matchups()}
-        active_key, _, _, _ = st.resolve_active_api_key(env_key=cfg.gemini_api_key)
-        return {
-            "latest_patch": dd.latest_patch,
-            "previous_patch": dd.previous_patch,
-            "last_checked_at": dd.last_checked_at,
-            "ai_configured": bool(active_key),
-            "registered_matchup_ids": sorted(registered_ids),
-            "champions": [c.model_dump() for c in champions],
-        }
-
-    @fastapi_app.post("/api/patch/check", response_model=PatchCheckResponse)
-    def check_patch() -> PatchCheckResponse:
-        return dd.check_patch(force=True)
-
-    @fastapi_app.get("/api/champions/{query}", response_model=ChampionOverviewResponse)
-    def get_champion_overview(
-        query: str,
-        role: RoleType | None = Query(default=None),
-        my_champion: str | None = Query(default=None),
-    ) -> ChampionOverviewResponse:
-        overview = router.get_champion_overview(
-            query, role=role, my_champion_query=my_champion
-        )
-        if overview is None:
-            raise HTTPException(
-                status_code=404,
-                detail=f"チャンピオン '{query}' が見つかりませんでした。",
-            )
-        return overview
-
-    @fastapi_app.put("/api/matchups/{champion_id}", response_model=MatchupRecord)
-    def upsert_matchup(
-        champion_id: str,
-        payload: MatchupUpsertRequest,
-    ) -> MatchupRecord:
-        resolved = dd.resolver.resolve_or_lower(champion_id)
-        proper = dd.resolver.proper_id(resolved)
-        record = MatchupRecord(
-            champion_id=resolved,
-            champion_name=payload.champion_name or proper,
-            lane=payload.lane,
-            recommended_counters=payload.recommended_counters,
-            counter_reasons=payload.counter_reasons,
-            do_not_pick=payload.do_not_pick,
-            do_not_pick_reasons=payload.do_not_pick_reasons,
-            playstyle_tips=payload.playstyle_tips,
-            source="user",
-            patch_version=dd.latest_patch,
-        )
-        return st.upsert_matchup(record)
-
-    @fastapi_app.post("/api/matchups/{champion_id}/refresh", response_model=CoachResponse)
-    def refresh_matchup(
-        champion_id: str,
-        role: RoleType | None = Query(default=None),
-        use_web_search: bool = Query(default=False),
-    ) -> CoachResponse:
-        return router.refresh_matchup(
-            champion_id, role_hint=role, use_web_search=use_web_search
-        )
-
-    @fastapi_app.get("/api/profile", response_model=UserProfile)
-    def get_profile() -> UserProfile:
-        return st.get_profile()
-
-    @fastapi_app.put("/api/profile", response_model=UserProfile)
-    def update_profile(payload: UserProfileUpdate) -> UserProfile:
-        # チャンピオン名が日本語等で渡されても正規のIDへ統一する
-        clean_update = payload.model_copy(
-            update={
-                "role_pools": dd.resolver.resolve_role_map(payload.role_pools),
-                "role_opponents": dd.resolver.resolve_role_map(payload.role_opponents),
-            }
-        )
-        return st.update_profile(clean_update)
-
-    @fastapi_app.get("/api/usage", response_model=TokenUsageSummary)
-    def get_usage() -> TokenUsageSummary:
-        return st.get_token_usage_summary()
-
-    @fastapi_app.get("/api/settings/status", response_model=TokenStatusResponse)
-    def get_settings_status() -> TokenStatusResponse:
-        token_info = st.list_api_keys(env_key=cfg.gemini_api_key)
-        return TokenStatusResponse(
-            ai_configured=token_info.active_source != "none",
-            active_token_source=token_info.active_source,
-            active_token_label=token_info.active_label,
-            active_token_masked=token_info.active_masked,
-            model=cfg.gemini_model,
-            patch_check_ttl_hours=cfg.patch_check_ttl_hours,
-            ai_cache_ttl_days=cfg.ai_cache_ttl_days,
-            ai_cache_count=st.count_ai_cache(),
-            matchup_count=st.count_matchups(),
-            usage=st.get_token_usage_summary(),
-        )
-
-    @fastapi_app.get("/api/tokens", response_model=ApiKeyListResponse)
-    def list_tokens() -> ApiKeyListResponse:
-        return st.list_api_keys(env_key=cfg.gemini_api_key)
-
-    @fastapi_app.post("/api/tokens", response_model=ApiKeyListResponse)
-    def add_token(payload: ApiKeyCreateRequest) -> ApiKeyListResponse:
-        try:
-            return st.add_api_key(
-                label=payload.label,
-                api_key=payload.api_key,
-                activate=payload.activate,
-                env_key=cfg.gemini_api_key,
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    @fastapi_app.post("/api/tokens/{key_id}/activate", response_model=ApiKeyListResponse)
-    def activate_token(key_id: str) -> ApiKeyListResponse:
-        result = st.activate_api_key(key_id, env_key=cfg.gemini_api_key)
-        if result is None:
-            raise HTTPException(status_code=404, detail="指定されたトークンが見つかりません。")
-        return result
-
-    @fastapi_app.post("/api/tokens/mode", response_model=ApiKeyListResponse)
-    def set_token_mode(payload: ApiKeyModeRequest) -> ApiKeyListResponse:
-        return st.set_api_key_mode(payload.mode, env_key=cfg.gemini_api_key)
-
-    @fastapi_app.delete("/api/tokens/{key_id}", response_model=ApiKeyListResponse)
-    def delete_token(key_id: str) -> ApiKeyListResponse:
-        result = st.delete_api_key(key_id, env_key=cfg.gemini_api_key)
-        if result is None:
-            raise HTTPException(status_code=404, detail="指定されたトークンが見つかりません。")
-        return result
-
-    @fastapi_app.post("/api/cache/purge")
-    def purge_cache() -> dict[str, int]:
-        deleted = st.purge_expired_cache()
-        return {"deleted": deleted}
-
-    @fastapi_app.delete("/api/cache")
-    def clear_cache() -> dict[str, int]:
-        deleted = st.clear_all_ai_cache()
-        return {"deleted": deleted}
-
-    @fastapi_app.post("/api/coach", response_model=CoachResponse)
-    def coach(req: CoachRequest) -> CoachResponse:
-        return router.handle_coach_request(req)
-
-    @fastapi_app.post("/api/server/shutdown")
-    def shutdown_server(request: Request) -> dict[str, str]:
-        """ローカル接続からのみ受け付ける安全なサーバー停止エンドポイント。"""
-        client_host = request.client.host if request.client else ""
-        if client_host not in ("127.0.0.1", "::1", "localhost", "testclient"):
-            raise HTTPException(
-                status_code=403,
-                detail="ローカルPCからのリクエストのみサーバーを停止できます。",
-            )
-
-        if shutdown_hook is not None:
-            shutdown_hook()
-        else:
-            def _terminate() -> None:
-                os.kill(os.getpid(), signal.SIGTERM)
-
-            threading.Timer(0.25, _terminate).start()
-
-        return {"status": "shutting_down"}
+    # ドメインサービス：URL指定があればHTTPプロキシ、未指定ならインプロセス直結
+    fastapi_app.include_router(
+        create_proxy_router(CATALOG_ROUTES, cfg.catalog_service_url, forwarder=proxy_forwarder)
+        if cfg.catalog_service_url
+        else build_catalog_router(catalog_svc)
+    )
+    fastapi_app.include_router(
+        create_proxy_router(PROFILE_ROUTES, cfg.profile_service_url, forwarder=proxy_forwarder)
+        if cfg.profile_service_url
+        else build_profile_router(profile_svc)
+    )
+    fastapi_app.include_router(
+        create_proxy_router(DRAFT_ROUTES, cfg.draft_service_url, forwarder=proxy_forwarder)
+        if cfg.draft_service_url
+        else build_draft_router(draft_svc)
+    )
+    fastapi_app.include_router(
+        create_proxy_router(COACH_ROUTES, cfg.coach_service_url, forwarder=proxy_forwarder)
+        if cfg.coach_service_url
+        else build_coach_router(coach_svc)
+    )
 
     # 静的フロントエンド配信（ディレクトリが存在する場合のみマウント）
     if cfg.frontend_static_dir.exists():

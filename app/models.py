@@ -7,6 +7,10 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 RoleType = Literal["TOP", "JG", "MID", "BOT", "SUP"]
+DraftSide = Literal["blue", "red"]
+MAX_TEAM_PRESETS = 10
+MAX_TEAM_ROLE_POOL = 5
+MAX_BANS_PER_SIDE = 5
 MatchupSource = Literal["seed", "user", "ai"]
 FreshnessStatus = Literal["fresh", "stale", "seed", "changed", "missing"]
 
@@ -46,6 +50,7 @@ class ChampionSummary(BaseModel):
     title_ja: str = ""
     icon_url: str
     splash_url: str
+    roles: list[RoleType] = Field(default_factory=list)
 
 
 class ChampionDetail(ChampionSummary):
@@ -224,6 +229,214 @@ class MatchupGenerationPayload(BaseModel):
     )
 
 
+class TeamPreset(BaseModel):
+    """登録済みチーム（最大10チーム・ロール別得意プール1〜5体）。"""
+
+    id: str
+    name: str
+    role_pools: dict[str, list[str]] = Field(
+        default_factory=lambda: {"TOP": [], "JG": [], "MID": [], "BOT": [], "SUP": []}
+    )
+    notes: str = ""
+    updated_at: str = ""
+
+
+class TeamPresetUpsert(BaseModel):
+    """チーム登録・更新リクエスト。"""
+
+    name: str
+    role_pools: dict[str, list[str]] = Field(
+        default_factory=lambda: {"TOP": [], "JG": [], "MID": [], "BOT": [], "SUP": []}
+    )
+    notes: str = ""
+
+
+class TeamPresetListResponse(BaseModel):
+    """登録済みチーム一覧レスポンス。"""
+
+    max_teams: int = MAX_TEAM_PRESETS
+    teams: list[TeamPreset] = Field(default_factory=list)
+
+
+class TeamSlotItem(BaseModel):
+    """番号付きチームスロット（1〜10、チーム名不要）。"""
+
+    slot: int
+    team_id: str
+    role_pools: dict[str, list[str]] = Field(
+        default_factory=lambda: {"TOP": [], "JG": [], "MID": [], "BOT": [], "SUP": []}
+    )
+    has_data: bool = False
+    updated_at: str = ""
+
+
+class TeamSlotListResponse(BaseModel):
+    """1〜10番のチームスロット一覧レスポンス。"""
+
+    slots: list[TeamSlotItem] = Field(default_factory=list)
+
+
+class TeamSlotSaveRequest(BaseModel):
+    """指定番号（1〜10）のチームスロットを保存するリクエスト。"""
+
+    role_pools: dict[str, list[str]] = Field(
+        default_factory=lambda: {"TOP": [], "JG": [], "MID": [], "BOT": [], "SUP": []}
+    )
+
+
+class TeamDraft(BaseModel):
+    """5v5 チーム編成（自チーム5ロール・敵チーム5ロール・サイド・BAN10枠・紐付けチームID）。"""
+
+    my_role: RoleType = "MID"
+    ally_side: DraftSide = "blue"
+    ally_team_id: str | None = None
+    enemy_team_id: str | None = None
+    ally: dict[str, str | None] = Field(
+        default_factory=lambda: {"TOP": None, "JG": None, "MID": None, "BOT": None, "SUP": None}
+    )
+    enemy: dict[str, str | None] = Field(
+        default_factory=lambda: {"TOP": None, "JG": None, "MID": None, "BOT": None, "SUP": None}
+    )
+    ally_bans: list[str] = Field(default_factory=list)
+    enemy_bans: list[str] = Field(default_factory=list)
+    updated_at: str = ""
+
+
+class TeamDraftUpdate(BaseModel):
+    """5v5 チーム編成の部分更新リクエスト。"""
+
+    my_role: RoleType | None = None
+    ally_side: DraftSide | None = None
+    ally_team_id: str | None = None
+    enemy_team_id: str | None = None
+    ally: dict[str, str | None] | None = None
+    enemy: dict[str, str | None] | None = None
+    ally_bans: list[str] | None = None
+    enemy_bans: list[str] | None = None
+
+
+class DraftSwapRequest(BaseModel):
+    """ロール入れ替え（スワップ）リクエスト。"""
+
+    side: Literal["ally", "enemy", "both"] = "enemy"
+    role_a: RoleType
+    role_b: RoleType
+
+
+class DraftApplyTeamRequest(BaseModel):
+    """登録済みチームを自チームまたは敵チームへセットするリクエスト。"""
+
+    side: Literal["ally", "enemy"]
+    team_id: str | None = None
+    fill_picks: bool = True
+
+
+class DraftRolePrediction(BaseModel):
+    """0トークン算出：BAN状況を踏まえたロール別の敵Pick予想。"""
+
+    role: RoleType
+    locked_pick: str | None = None
+    primary_pick: str | None = None
+    primary_banned: bool = False
+    predicted_candidates: list[str] = Field(default_factory=list)
+    banned_from_pool: list[str] = Field(default_factory=list)
+    pool_depleted: bool = False
+    note: str = ""
+
+
+class DraftLocalInsights(BaseModel):
+    """0トークン算出：現在の編成・BAN・両チームプールからの即時戦略インサイト。"""
+
+    ally_side: DraftSide = "blue"
+    ally_team_name: str = "自チーム"
+    enemy_team_name: str = "敵チーム"
+    enemy_pick_predictions: list[DraftRolePrediction] = Field(default_factory=list)
+    target_ban_suggestions: list[str] = Field(default_factory=list)
+    enemy_ban_threats: list[str] = Field(default_factory=list)
+    contested_champions: list[str] = Field(default_factory=list)
+    banned_enemy_mains: list[str] = Field(default_factory=list)
+
+
+class DraftStrategyRequest(BaseModel):
+    """BAN/Pick戦略・敵Pick予想・拡張チャンプ提案のリクエスト。"""
+
+    force_refresh: bool = False
+    use_web_search: bool = False
+
+
+class PickOrderStep(BaseModel):
+    """Blue/Red サイドに応じた実戦Pick順の1ステップ。"""
+
+    phase: str = Field(description="例: B1 / R1-R2 / B2-B3 / R3 / B4-B5 / R4-R5")
+    role: str = Field(description="担当ロール（TOP / JG / MID / BOT / SUP / FLEX）")
+    champion: str = Field(description="推奨チャンピオン名（日本語）")
+    reason: str = Field(description="この順でPickする理由・カウンター/誘導意図")
+
+
+class PoolExpansionItem(BaseModel):
+    """使えるとチームの戦略の幅が広がるおすすめチャンピオン。"""
+
+    role: str = Field(description="ロール（TOP / JG / MID / BOT / SUP）")
+    champion: str = Field(description="おすすめチャンピオン名（日本語）")
+    reason: str = Field(description="現状のプールに対してどんな戦略の幅が広がるか")
+
+
+class DraftStrategyStructured(BaseModel):
+    """Gemini Structured Output 用の BAN/Pick 戦略スキーマ。"""
+
+    headline: str = Field(description="今回のドラフト全体方針の一言まとめ")
+    enemy_ban_predictions: list[str] = Field(
+        default_factory=list,
+        description="自チーム構成から予想される敵チームのBAN予想（2〜4件）",
+    )
+    enemy_pick_predictions: list[str] = Field(
+        default_factory=list,
+        description="現在のBAN状況を踏まえた敵チームの各レーンPick予想・代替ピボット予測（3〜5件）",
+    )
+    our_ban_strategy: list[str] = Field(
+        default_factory=list,
+        description="自チームが優先すべきBAN対象と理由（2〜5件）",
+    )
+    ban_bait_tactics: list[str] = Field(
+        default_factory=list,
+        description="BAN誘導・あえて残してカウンター/先出しを誘う駆け引き（2〜3件）",
+    )
+    pick_order_plan: list[PickOrderStep] = Field(
+        default_factory=list,
+        description="Blue/Redサイドに応じた実戦Pick順の推奨プラン",
+    )
+    pool_expansion: list[PoolExpansionItem] = Field(
+        default_factory=list,
+        description="使えると自チームの戦略の幅が大きく広がるおすすめ習得チャンピオン（3〜5件）",
+    )
+
+
+class DraftStrategyResponse(BaseModel):
+    """ハイブリッド BAN/Pick 戦略提案レスポンス。"""
+
+    mode: Literal["ai_strategy", "ai_cache", "deterministic", "error"]
+    used_ai: bool = False
+    cache_hit: bool = False
+    used_web_search: bool = False
+    patch_version: str = ""
+    ally_side: DraftSide = "blue"
+    local_insights: DraftLocalInsights
+    strategy: DraftStrategyStructured | None = None
+    summary_text: str = ""
+    error_code: str | None = None
+    error_retryable: bool = False
+    tokens_used: int = 0
+    prompt_tokens: int = 0
+    output_tokens: int = 0
+
+
+class OpponentPresetRequest(BaseModel):
+    """各レーンの高ピック率・定番対面プリセットを補充／リセットするリクエスト。"""
+
+    role: RoleType | None = None
+    overwrite: bool = False
+
+
 class CoachRequest(BaseModel):
     """ハイブリッド相談エンドポイント（/api/coach）のリクエスト。"""
 
@@ -231,6 +444,7 @@ class CoachRequest(BaseModel):
     role: RoleType | None = None
     opponent_id: str | None = None
     my_champion_id: str | None = None
+    use_draft: bool = False
     force_ai: bool = False
     force_refresh: bool = False
     use_web_search: bool = False

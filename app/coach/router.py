@@ -207,6 +207,7 @@ class CoachRouter:
         opponent_id: str | None,
         my_champion_id: str | None,
         pool_ids: list[str],
+        draft_context: str,
         message: str,
         use_web_search: bool,
     ) -> str:
@@ -217,11 +218,36 @@ class CoachRouter:
                 opponent_id or "",
                 my_champion_id or "",
                 ",".join(sorted(pool_ids)),
+                normalize_key(draft_context),
                 normalize_key(message),
                 "web1" if use_web_search else "web0",
             ]
         )
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+    def _format_draft_context(self) -> str:
+        """現在保存されている5v5チーム編成を最小トークンの1行要約へ変換する。"""
+        draft = self.store.get_draft()
+        ally_parts = [
+            f"{r}:{self.ddragon.resolver.ja_name(cid)}"
+            for r, cid in draft.ally.items()
+            if cid
+        ]
+        enemy_parts = [
+            f"{r}:{self.ddragon.resolver.ja_name(cid)}"
+            for r, cid in draft.enemy.items()
+            if cid
+        ]
+        if not ally_parts and not enemy_parts and not draft.ally_bans and not draft.enemy_bans:
+            return ""
+        side_label = "Blue先攻" if draft.ally_side == "blue" else "Red後攻"
+        bans_all = [self.ddragon.resolver.ja_name(c) for c in (*draft.ally_bans, *draft.enemy_bans)]
+        ban_note = f" / BAN=[{', '.join(bans_all)}]" if bans_all else ""
+        return (
+            f"5v5チーム編成({side_label}/担当:{draft.my_role}) "
+            f"自チーム=[{', '.join(ally_parts) or '未入力'}] / "
+            f"敵チーム=[{', '.join(enemy_parts) or '未入力'}]{ban_note}"
+        )
 
     @_coach_error_boundary
     def handle_coach_request(self, req: CoachRequest) -> CoachResponse:
@@ -287,10 +313,13 @@ class CoachRouter:
             else None
         )
 
+        draft_context = self._format_draft_context() if req.use_draft else ""
+
         # ルート1: 登録済みの定型照会 → 完全0トークンで即時返却
         if (
             opponent
             and matchup
+            and not draft_context
             and self._is_simple_lookup(
                 req.model_copy(update={"my_champion_id": my_champ_id}) if switched_by_message else req,
                 mentioned_ids or [opponent.id],
@@ -351,6 +380,7 @@ class CoachRouter:
             opponent_id=opponent.id if opponent else None,
             my_champion_id=my_champ.id if my_champ else None,
             pool_ids=pool_ids,
+            draft_context=draft_context,
             message=question,
             use_web_search=req.use_web_search,
         )
@@ -373,7 +403,7 @@ class CoachRouter:
                     pool_matches=pool_matches,
                     head_to_head=head_to_head,
                     advice=advice,
-                    summary_text="同一パッチ・同一ピックプールの分析キャッシュから0トークンで回答しました。",
+                    summary_text="同一パッチ・同一条件の保存履歴から0トークンで回答しました。",
                 )
 
         mentioned_details: list[ChampionDetail] = []
@@ -392,6 +422,7 @@ class CoachRouter:
             opponent=opponent,
             my_champion=my_champ,
             existing_matchup=matchup,
+            draft_context=draft_context,
             rank_tier=profile.rank_tier,
             use_web_search=req.use_web_search,
         )

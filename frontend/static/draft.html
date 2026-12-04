@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>5v5 チーム編成 &amp; BAN/Pick 戦略 - LoL Counter Coach</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Noto+Sans+JP:wght@400;500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css?v=0.6.0">
+</head>
+<body class="draft-window-body">
+  <header class="hextech-header">
+    <div class="logo-area">
+      <span class="hextech-gem">⚔️</span>
+      <span class="logo-title">5v5 チーム編成 &amp; BAN/Pick 戦略</span>
+    </div>
+    <div class="header-status">
+      <div class="seg-group" id="draft-side-switch" role="tablist" aria-label="Blue/Redサイド切替">
+        <button type="button" class="seg-btn active" data-side="blue">🔵 Blue (先攻)</button>
+        <button type="button" class="seg-btn" data-side="red">🔴 Red (後攻)</button>
+      </div>
+      <button type="button" id="btn-swap-sides" class="btn-ghost" title="自チームと敵チームの編成・番号・BAN・Blue/Redを一括反転">
+        ⇄ 反転
+      </button>
+      <div class="role-tabs compact-role-tabs" id="draft-my-role-tabs" title="自分の担当ロール">
+        <button type="button" class="role-tab" data-role="TOP">TOP</button>
+        <button type="button" class="role-tab" data-role="JG">JG</button>
+        <button type="button" class="role-tab active" data-role="MID">MID</button>
+        <button type="button" class="role-tab" data-role="BOT">BOT</button>
+        <button type="button" class="role-tab" data-role="SUP">SUP</button>
+      </div>
+      <span id="draft-sync-status" class="status-pill usage-pill">✅ メイン画面と自動同期</span>
+      <button type="button" id="btn-draft-reset" class="btn-danger-ghost" title="現在の画面上のPickとBANをすべて空にする（保存済みチームは消えません）">
+        🗑️ 全クリア
+      </button>
+    </div>
+  </header>
+
+  <main class="draft-editor-main">
+    <div id="draft-swap-banner" class="diff-banner hidden"></div>
+
+    <!-- BAN バー（左: 自チーム5枠 / 右: 敵チーム5枠） -->
+    <section class="draft-ban-section">
+      <div class="draft-ban-group ally-bans">
+        <div class="ban-group-header">
+          <span class="ban-label">🚫 自チーム BAN <strong id="ally-ban-count">0/5</strong></span>
+          <small>下の一覧からドロップでBAN ／ 枠から外へ出して解除</small>
+        </div>
+        <div id="draft-ally-bans" class="ban-slots-row"></div>
+      </div>
+      <div class="draft-ban-group enemy-bans">
+        <div class="ban-group-header">
+          <span class="ban-label">🚫 敵チーム BAN <strong id="enemy-ban-count">0/5</strong></span>
+          <small>敵のBAN予想・実戦BANをドロップ配置</small>
+        </div>
+        <div id="draft-enemy-bans" class="ban-slots-row"></div>
+      </div>
+    </section>
+
+    <!-- 2カラム 5v5 チーム編成ボード（左: 自チーム / 右: 敵チーム） -->
+    <section class="draft-board">
+      <!-- 左: 自チーム -->
+      <div class="draft-column draft-col-ally">
+        <div class="team-col-top">
+          <div class="team-col-title-row">
+            <h3 id="draft-ally-col-title">🔵 自チーム (Blue 先攻)</h3>
+            <button type="button" id="btn-save-ally-slot" class="btn-primary btn-save-slot">
+              💾 チーム1を保存
+            </button>
+          </div>
+          <div class="team-radio-row">
+            <span class="kv-label">チーム:</span>
+            <div id="ally-slot-radios" class="slot-radio-group" role="radiogroup" aria-label="自チーム番号選択"></div>
+          </div>
+        </div>
+        <div id="draft-ally-slots" class="draft-slot-list"></div>
+      </div>
+
+      <!-- 右: 敵チーム -->
+      <div class="draft-column draft-col-enemy">
+        <div class="team-col-top">
+          <div class="team-col-title-row">
+            <h3 id="draft-enemy-col-title">🔴 敵チーム (Red 後攻)</h3>
+            <button type="button" id="btn-save-enemy-slot" class="btn-primary btn-save-slot">
+              💾 チーム2を保存
+            </button>
+          </div>
+          <div class="team-radio-row">
+            <span class="kv-label">チーム:</span>
+            <div id="enemy-slot-radios" class="slot-radio-group" role="radiogroup" aria-label="敵チーム番号選択"></div>
+          </div>
+        </div>
+        <div id="draft-enemy-slots" class="draft-slot-list"></div>
+      </div>
+    </section>
+
+    <!-- 画面下: 選択レーンの持ちチャンプ（ピックプール）＋ 全チャンピオン一覧パレット -->
+    <section class="draft-bottom-picker" id="draft-palette-pane">
+      <!-- 選択中レーンの持ちチャンプ帯 -->
+      <div class="selected-lane-pool-bar">
+        <span id="draft-active-slot-badge" class="status-pill">選択中: 🔵 自チーム MID</span>
+        <span id="selected-lane-pool-label" class="kv-label">🛡️ MID の持ちチャンプ（ドラッグ＆クリックで配置）:</span>
+        <div id="selected-lane-pool-chips" class="chip-strip"></div>
+        <button type="button" id="btn-clear-selected-slot" class="btn-ghost" style="margin-left: auto;" title="現在選択中の枠を空にする">
+          選択枠クリア
+        </button>
+      </div>
+
+      <!-- 全チャンピオン一覧フィルタ＆検索ヘッダー -->
+      <div class="bottom-palette-controls">
+        <div class="palette-filter-row" id="palette-role-filters" role="tablist" aria-label="レーンフィルタ">
+          <button type="button" class="palette-filter-btn active" data-filter="ALL" title="全チャンピオン表示">＊</button>
+          <button type="button" class="palette-filter-btn" data-filter="TOP">TOP</button>
+          <button type="button" class="palette-filter-btn" data-filter="JG">JG</button>
+          <button type="button" class="palette-filter-btn" data-filter="MID">MID</button>
+          <button type="button" class="palette-filter-btn" data-filter="BOT">BOT</button>
+          <button type="button" class="palette-filter-btn" data-filter="SUP">SUP</button>
+        </div>
+        <input
+          id="draft-champ-search"
+          type="text"
+          class="bottom-palette-search"
+          placeholder="🔍 チャンピオン名で絞り込み（例: ヤスオ / アーリ / LeeSin）..."
+          autocomplete="off"
+        >
+        <span id="palette-count-label" class="kv-label">0体表示</span>
+        <span class="kv-label dnd-guide-hint">💡 上の枠へドラッグで追加（最大5体）／ 枠の外へ出して削除</span>
+      </div>
+
+      <div id="palette-trash-banner" class="palette-trash-banner hidden">
+        🗑️ ここにドロップ（または枠の外で離す）と削除します
+      </div>
+
+      <div id="draft-champ-palette" class="champ-palette-grid bottom-palette-grid" aria-label="全チャンピオン一覧（ドラッグ＆ドロップ対応）"></div>
+    </section>
+
+    <!-- ハイブリッド戦略パネル（0トークン即時分析 ＋ Gemini AI BAN/Pick戦略・拡張チャンプ提案） -->
+    <section class="draft-strategy-panel">
+      <div class="strategy-panel-header">
+        <div>
+          <h3>🧭 BAN/Pick 戦略 &amp; 敵Pick予想・拡張チャンプ提案</h3>
+          <p class="settings-hint">上段は0トークンでBAN変更ごとに即時更新。下段はキャッシュ付きAIでPick順・BAN誘導・拡張チャンプを提案します（未保存の編成は「💾 保存」後にAIへ反映されます）。</p>
+        </div>
+        <div class="strategy-actions">
+          <label class="toggle-chip" title="最新パッチのプロ・高レート傾向も参照して分析">
+            <input type="checkbox" id="strategy-web-search">
+            <span>Web最新メタ</span>
+          </label>
+          <label class="toggle-chip" title="キャッシュを無視して最新条件で再生成">
+            <input type="checkbox" id="strategy-force-refresh">
+            <span>強制再生成</span>
+          </label>
+          <button type="button" id="btn-generate-strategy" class="btn-primary">
+            🧠 AIでBAN/Pick戦略を提案
+          </button>
+        </div>
+      </div>
+
+      <!-- 0トークン即時インサイト -->
+      <div id="draft-local-insights" class="insights-grid"></div>
+
+      <!-- AI 構造化戦略レスポンス -->
+      <div id="draft-ai-strategy" class="ai-strategy-area">
+        <div class="empty-card">
+          🧠 「<strong>AIでBAN/Pick戦略を提案</strong>」を押すと、Blue/Red サイドと現在のBAN・各チームの編成に基づき、<br>
+          <strong>敵のBAN予想・敵のPick予想・自軍BAN戦略＆誘導・実戦Pick順・戦略の幅が広がるおすすめチャンピオン</strong>を提案します（同一条件はキャッシュで0トークン）。
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="/draft.js?v=0.6.0"></script>
+</body>
+</html>

@@ -3,7 +3,7 @@
  * ロール別ピックプール・定番対面の切替/設定/選択と、0トークン優先API通信を管理する。
  */
 
-import { apiJson } from "/api.js";
+import { apiJson } from "/api.js?v=0.6.0";
 import {
   appendLoadingMessage,
   appendUserMessage,
@@ -11,9 +11,14 @@ import {
   renderAnalysisCards,
   renderChampionHero,
   renderCoachMessage,
-} from "/renderer.js";
+} from "/renderer.js?v=0.6.0";
 
 const UI_STORAGE_KEY = "lol_coach_ui_settings_v1";
+const SYNC_CHANNEL_NAME = "lol_coach_sync";
+const ROLES = ["TOP", "JG", "MID", "BOT", "SUP"];
+const syncChannel =
+  typeof BroadcastChannel !== "undefined" ? new BroadcastChannel(SYNC_CHANNEL_NAME) : null;
+
 const DEFAULT_UI_SETTINGS = {
   theme: "hextech",
   density: "comfortable",
@@ -26,6 +31,8 @@ const state = {
   championMap: new Map(),
   latestPatch: "",
   profile: null,
+  draft: null,
+  deckMode: "pool", // "pool" | "draft"
   uiSettings: { ...DEFAULT_UI_SETTINGS },
   selectedOpponentId: null,
   selectedMyChampionId: null,
@@ -39,6 +46,19 @@ const dom = {
   btnOpenSettings: document.getElementById("btn-open-settings"),
   btnShutdownServer: document.getElementById("btn-shutdown-server"),
   shutdownOverlay: document.getElementById("shutdown-overlay"),
+  deckModeTabs: document.getElementById("deck-mode-tabs"),
+  poolSearchControls: document.getElementById("pool-search-controls"),
+  draftTopControls: document.getElementById("draft-top-controls"),
+  poolDeckStrips: document.getElementById("pool-deck-strips"),
+  draftDeckStrips: document.getElementById("draft-deck-strips"),
+  btnOpenDraftWindow: document.getElementById("btn-open-draft-window"),
+  btnResetDraftInline: document.getElementById("btn-reset-draft-inline"),
+  btnEditDraftAlly: document.getElementById("btn-edit-draft-ally"),
+  btnEditDraftEnemy: document.getElementById("btn-edit-draft-enemy"),
+  draftAllyCount: document.getElementById("draft-ally-count"),
+  draftEnemyCount: document.getElementById("draft-enemy-count"),
+  draftAllyBar: document.getElementById("draft-ally-bar"),
+  draftEnemyBar: document.getElementById("draft-enemy-bar"),
   roleTabs: document.getElementById("role-tabs"),
   poolRoleLabel: document.getElementById("pool-role-label"),
   oppRoleLabel: document.getElementById("opp-role-label"),
@@ -48,6 +68,8 @@ const dom = {
   oppStripWrap: document.getElementById("opp-strip-wrap"),
   btnWrapPool: document.getElementById("btn-wrap-pool"),
   btnWrapOpponents: document.getElementById("btn-wrap-opponents"),
+  btnPresetOpponents: document.getElementById("btn-preset-opponents"),
+  presetOpponentsMenu: document.getElementById("preset-opponents-menu"),
   btnPickFromPool: document.getElementById("btn-pick-from-pool"),
   poolPickerMenu: document.getElementById("pool-picker-menu"),
   myPoolChips: document.getElementById("my-pool-chips"),
@@ -185,6 +207,9 @@ function applyUiSettings(rawSettings) {
 async function updateUiSettings(partial) {
   const next = { ...state.uiSettings, ...partial };
   applyUiSettings(next);
+  if (syncChannel) {
+    syncChannel.postMessage({ type: "ui_updated", uiSettings: next });
+  }
   if (state.profile) {
     await saveProfilePatch({ ui_settings: next });
   }
@@ -487,6 +512,105 @@ function renderRoleDeck() {
   requestAnimationFrame(updateAllStripOverflowIndicators);
 }
 
+/* --- 5v5 Team Draft Mode & Separate Window Sync --- */
+function setDeckMode(mode) {
+  state.deckMode = mode === "draft" ? "draft" : "pool";
+  const isDraft = state.deckMode === "draft";
+
+  dom.deckModeTabs.querySelectorAll(".seg-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.deckMode === state.deckMode);
+  });
+  dom.roleTabs.classList.toggle("hidden", isDraft);
+  dom.poolSearchControls.classList.toggle("hidden", isDraft);
+  dom.poolDeckStrips.classList.toggle("hidden", isDraft);
+  dom.draftTopControls.classList.toggle("hidden", !isDraft);
+  dom.draftDeckStrips.classList.toggle("hidden", !isDraft);
+
+  if (isDraft) {
+    renderDraftDeck();
+  } else {
+    renderRoleDeck();
+  }
+}
+
+function openDraftWindow() {
+  window.open(
+    "/draft.html",
+    "lol_draft_editor",
+    "width=1280,height=900,resizable=yes,scrollbars=yes"
+  );
+}
+
+async function resetDraftInline() {
+  state.draft = await apiJson("/api/draft/reset", { method: "POST" });
+  renderDraftDeck();
+  if (syncChannel) {
+    syncChannel.postMessage({ type: "draft_updated", draft: state.draft });
+  }
+}
+
+function renderDraftDeck() {
+  if (!state.draft) return;
+  const myRole = state.draft.my_role || "MID";
+
+  const renderBar = (container, countEl, side) => {
+    container.innerHTML = "";
+    const sideMap = state.draft[side] || {};
+    let filled = 0;
+
+    for (const role of ROLES) {
+      const cid = sideMap[role];
+      if (cid) filled += 1;
+
+      const isSelected =
+        (side === "enemy" && cid && state.selectedOpponentId === cid) ||
+        (side === "ally" && cid && state.selectedMyChampionId === cid);
+      const isMyRole = side === "ally" && role === myRole;
+
+      const slot = el(
+        "button",
+        `draft-inline-slot${cid ? "" : " is-empty"}${isSelected ? " selected" : ""}${isMyRole ? " is-my-role" : ""}`
+      );
+      slot.type = "button";
+      slot.appendChild(el("span", "draft-slot-role-tag", role));
+
+      if (cid) {
+        const info = getChampionSummary(cid);
+        const img = el("img");
+        img.src = info.icon_url;
+        img.alt = info.name_ja;
+        slot.appendChild(img);
+        slot.appendChild(el("span", "draft-inline-name", info.name_ja));
+      } else {
+        slot.appendChild(el("span", "draft-inline-name", "未設定"));
+      }
+
+      slot.addEventListener("click", async () => {
+        if (!cid) {
+          openDraftWindow();
+          return;
+        }
+        if (side === "enemy") {
+          // 敵レーン選択時は同レーンの自チーム枠があれば自動で1v1比較対象にセット
+          const sameLaneAlly = state.draft.ally?.[role] || null;
+          state.selectedMyChampionId = sameLaneAlly && sameLaneAlly !== cid ? sameLaneAlly : null;
+          await selectOpponent(cid, role);
+        } else {
+          await toggleMyChampion(cid);
+        }
+        renderDraftDeck();
+      });
+
+      container.appendChild(slot);
+    }
+
+    countEl.textContent = `${filled}/5`;
+  };
+
+  renderBar(dom.draftAllyBar, dom.draftAllyCount, "ally");
+  renderBar(dom.draftEnemyBar, dom.draftEnemyCount, "enemy");
+}
+
 function updateStripOverflow(wrapEl, stripEl) {
   if (!wrapEl || !stripEl) return;
   if (wrapEl.classList.contains("wrapped")) {
@@ -530,6 +654,51 @@ async function addAllPoolToOpponents() {
     await saveProfilePatch({ role_opponents: mapCopy });
   }
   dom.poolPickerMenu.classList.add("hidden");
+}
+
+async function applyOpponentPresets({ role = null, overwrite = false }) {
+  state.profile = await apiJson("/api/profile/opponents/presets", {
+    method: "POST",
+    body: JSON.stringify({ role, overwrite }),
+  });
+  dom.presetOpponentsMenu.classList.add("hidden");
+  renderRoleDeck();
+}
+
+function renderPresetOpponentsMenu() {
+  if (!state.profile) return;
+  const role = state.profile.active_role;
+  dom.presetOpponentsMenu.innerHTML = "";
+  dom.presetOpponentsMenu.appendChild(
+    el("div", "pool-picker-header", "高ピック率の定番対面（各レーン12体）")
+  );
+
+  const actions = [
+    {
+      label: `＋ ${role} に人気チャンプを追加`,
+      status: "既存維持",
+      onClick: () => applyOpponentPresets({ role, overwrite: false }),
+    },
+    {
+      label: "＋ 全5ロールに一括追加",
+      status: "既存維持",
+      onClick: () => applyOpponentPresets({ role: null, overwrite: false }),
+    },
+    {
+      label: `↺ ${role} を人気チャンプ12体でリセット`,
+      status: "上書き",
+      onClick: () => applyOpponentPresets({ role, overwrite: true }),
+    },
+  ];
+
+  for (const act of actions) {
+    const btn = el("button", "pool-picker-item");
+    btn.type = "button";
+    btn.appendChild(el("span", "", act.label));
+    btn.appendChild(el("span", "pool-picker-status", act.status));
+    btn.addEventListener("click", act.onClick);
+    dom.presetOpponentsMenu.appendChild(btn);
+  }
 }
 
 function renderPoolPickerMenu() {
@@ -641,6 +810,9 @@ function clearSelectedOpponent() {
   card.appendChild(document.createTextNode(" で表示します。"));
   dom.analysisContent.appendChild(card);
   renderRoleDeck();
+  if (state.deckMode === "draft") {
+    renderDraftDeck();
+  }
 }
 
 async function switchRole(newRole) {
@@ -662,16 +834,20 @@ async function toggleMyChampion(cid) {
   }
 }
 
-async function selectOpponent(cid) {
+async function selectOpponent(cid, roleOverride = null) {
   state.selectedOpponentId = cid;
   if (state.selectedMyChampionId === cid) {
     state.selectedMyChampionId = null;
   }
-  await loadOverview(cid);
+  await loadOverview(cid, roleOverride);
 }
 
-async function loadOverview(query) {
-  const role = state.profile?.active_role || "MID";
+async function loadOverview(query, roleOverride = null) {
+  const role =
+    roleOverride ||
+    (state.deckMode === "draft" ? state.draft?.my_role : null) ||
+    state.profile?.active_role ||
+    "MID";
   const params = new URLSearchParams({ role });
   if (state.selectedMyChampionId) {
     params.set("my_champion", state.selectedMyChampionId);
@@ -690,6 +866,9 @@ async function loadOverview(query) {
       onAskHeadToHead: () => sendQuickPrompt("h2h"),
     });
     renderRoleDeck();
+    if (state.deckMode === "draft") {
+      renderDraftDeck();
+    }
   } catch (err) {
     dom.analysisContent.innerHTML = "";
     dom.analysisContent.appendChild(el("div", "empty-card", `エラー: ${err.message}`));
@@ -707,7 +886,10 @@ async function refreshCurrentMatchup() {
   const retryFn = () => refreshCurrentMatchup();
   try {
     const params = new URLSearchParams({
-      role: state.profile?.active_role || "MID",
+      role:
+        (state.deckMode === "draft" ? state.draft?.my_role : null) ||
+        state.profile?.active_role ||
+        "MID",
       use_web_search: String(dom.toggleWebSearch.checked),
     });
     const res = await apiJson(
@@ -748,13 +930,18 @@ async function sendCoachQuery(message, { forceAi = false } = {}) {
   const retryFn = () => sendCoachQuery(trimmed, { forceAi });
 
   try {
+    const activeRole =
+      (state.deckMode === "draft" ? state.draft?.my_role : null) ||
+      state.profile?.active_role ||
+      "MID";
     const res = await apiJson("/api/coach", {
       method: "POST",
       body: JSON.stringify({
         message: trimmed,
-        role: state.profile?.active_role || "MID",
+        role: activeRole,
         opponent_id: state.selectedOpponentId,
         my_champion_id: state.selectedMyChampionId,
+        use_draft: state.deckMode === "draft",
         force_ai: forceAi,
         force_refresh: dom.toggleForceRefresh.checked,
         use_web_search: dom.toggleWebSearch.checked,
@@ -783,7 +970,10 @@ async function sendCoachQuery(message, { forceAi = false } = {}) {
 }
 
 function sendQuickPrompt(template) {
-  const role = state.profile?.active_role || "MID";
+  const role =
+    (state.deckMode === "draft" ? state.draft?.my_role : null) ||
+    state.profile?.active_role ||
+    "MID";
   const oppName = state.currentOverview?.champion?.name_ja || "対面";
   const myInfo = state.selectedMyChampionId
     ? getChampionSummary(state.selectedMyChampionId)
@@ -798,7 +988,7 @@ function sendQuickPrompt(template) {
   } else if (template === "pool") {
     if (!state.selectedOpponentId) return;
     sendCoachQuery(
-      `${role}で対面${oppName}に対して、自分のピックプールからどれを出すべきか優先順位と理由を教えて`,
+      `${role}で対面${oppName}に対して、自分の持ちチャンプからどれを出すべきか優先順位と理由を教えて`,
       { forceAi: true }
     );
   } else if (template === "jg") {
@@ -896,6 +1086,30 @@ async function saveManualMatchup(ev) {
 
 /* --- Event Bindings & Bootstrap --- */
 function bindEvents() {
+  dom.deckModeTabs.querySelectorAll(".seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => setDeckMode(btn.dataset.deckMode));
+  });
+  dom.btnOpenDraftWindow.addEventListener("click", openDraftWindow);
+  dom.btnEditDraftAlly.addEventListener("click", openDraftWindow);
+  dom.btnEditDraftEnemy.addEventListener("click", openDraftWindow);
+  dom.btnResetDraftInline.addEventListener("click", resetDraftInline);
+
+  // 別ウィンドウ（draft.html）からのリアルタイム同期を受信
+  if (syncChannel) {
+    syncChannel.onmessage = (ev) => {
+      if (ev.data?.type === "draft_updated" && ev.data.draft) {
+        state.draft = ev.data.draft;
+        renderDraftDeck();
+      }
+    };
+  }
+  window.addEventListener("storage", async (ev) => {
+    if (ev.key === "lol_coach_draft_ping") {
+      state.draft = await apiJson("/api/draft");
+      renderDraftDeck();
+    }
+  });
+
   dom.roleTabs.querySelectorAll(".role-tab").forEach((btn) => {
     btn.addEventListener("click", () => switchRole(btn.dataset.role));
   });
@@ -952,10 +1166,26 @@ function bindEvents() {
     if (!dom.btnPickFromPool.contains(ev.target) && !dom.poolPickerMenu.contains(ev.target)) {
       dom.poolPickerMenu.classList.add("hidden");
     }
+    if (!dom.btnPresetOpponents.contains(ev.target) && !dom.presetOpponentsMenu.contains(ev.target)) {
+      dom.presetOpponentsMenu.classList.add("hidden");
+    }
+  });
+
+  dom.btnPresetOpponents.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    dom.poolPickerMenu.classList.add("hidden");
+    const isHidden = dom.presetOpponentsMenu.classList.contains("hidden");
+    if (isHidden) {
+      renderPresetOpponentsMenu();
+      dom.presetOpponentsMenu.classList.remove("hidden");
+    } else {
+      dom.presetOpponentsMenu.classList.add("hidden");
+    }
   });
 
   dom.btnPickFromPool.addEventListener("click", (ev) => {
     ev.stopPropagation();
+    dom.presetOpponentsMenu.classList.add("hidden");
     const isHidden = dom.poolPickerMenu.classList.contains("hidden");
     if (isHidden) {
       renderPoolPickerMenu();
@@ -1111,19 +1341,26 @@ async function init() {
   }
 
   bindEvents();
-  const [champData, profile] = await Promise.all([
+  const [champData, profile, draft] = await Promise.all([
     apiJson("/api/champions"),
     apiJson("/api/profile"),
+    apiJson("/api/draft").catch(() => ({
+      my_role: "MID",
+      ally: { TOP: null, JG: null, MID: null, BOT: null, SUP: null },
+      enemy: { TOP: null, JG: null, MID: null, BOT: null, SUP: null },
+    })),
   ]);
 
   state.latestPatch = champData.latest_patch;
   state.champions = champData.champions || [];
   state.championMap = new Map(state.champions.map((c) => [c.id, c]));
   state.profile = profile;
+  state.draft = draft;
   applyUiSettings(profile.ui_settings);
 
   dom.patchBadge.textContent = `Patch ${state.latestPatch}`;
   clearSelectedOpponent();
+  renderDraftDeck();
   await refreshUsage();
 }
 

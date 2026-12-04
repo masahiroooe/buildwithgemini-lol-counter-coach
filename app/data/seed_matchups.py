@@ -164,11 +164,26 @@ DEFAULT_ROLE_POOLS: dict[str, list[str]] = {
     "SUP": ["nautilus", "thresh", "leona"],
 }
 
-# ロール別のよく対面する定番チャンピオン（チャットを打たずワンクリック選択用）
+# ロール別の高ピック率・定番対面チャンピオン（各レーン12体、ワンクリック選択・補充用）
 DEFAULT_ROLE_OPPONENTS: dict[str, list[str]] = {
-    "TOP": ["darius", "aatrox", "irelia", "pantheon", "sett", "mordekaiser"],
-    "JG": ["leesin", "viego", "khazix", "ekko", "vi", "kayn"],
-    "MID": ["yasuo", "zed", "ahri", "yone", "akali", "syndra"],
-    "BOT": ["jinx", "kaisa", "ezreal", "lucian", "vayne", "caitlyn"],
-    "SUP": ["thresh", "nautilus", "blitzcrank", "leona", "lux", "lulu"],
+    "TOP": [
+        "aatrox", "darius", "mordekaiser", "sett", "jax", "camille",
+        "garen", "renekton", "malphite", "irelia", "fiora", "ambessa",
+    ],
+    "JG": [
+        "leesin", "viego", "khazix", "graves", "kayn", "ekko",
+        "vi", "jarvaniv", "nocturne", "hecarim", "amumu", "diana",
+    ],
+    "MID": [
+        "ahri", "sylas", "yasuo", "yone", "zed", "akali",
+        "syndra", "orianna", "hwei", "viktor", "lux", "leblanc",
+    ],
+    "BOT": [
+        "kaisa", "jinx", "ezreal", "caitlyn", "jhin", "missfortune",
+        "lucian", "vayne", "ashe", "smolder", "tristana", "samira",
+    ],
+    "SUP": [
+        "thresh", "nautilus", "lulu", "lux", "karma", "leona",
+        "blitzcrank", "nami", "pyke", "morgana", "rakan", "milio",
+    ],
 }

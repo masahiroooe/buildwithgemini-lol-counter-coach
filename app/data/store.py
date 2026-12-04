@@ -17,9 +17,16 @@ from app.data.seed_matchups import (
     SEED_MATCHUPS,
 )
 from app.models import (
+    MAX_BANS_PER_SIDE,
+    MAX_TEAM_PRESETS,
+    MAX_TEAM_ROLE_POOL,
     ApiKeyItem,
     ApiKeyListResponse,
     MatchupRecord,
+    TeamDraft,
+    TeamDraftUpdate,
+    TeamPreset,
+    TeamPresetUpsert,
     TokenUsageSummary,
     UiSettings,
     UserProfile,
@@ -104,6 +111,28 @@ class LocalStore:
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS team_draft (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    my_role TEXT NOT NULL DEFAULT 'MID',
+                    ally_side TEXT NOT NULL DEFAULT 'blue',
+                    ally_team_id TEXT,
+                    enemy_team_id TEXT,
+                    ally_json TEXT NOT NULL,
+                    enemy_json TEXT NOT NULL,
+                    ally_bans_json TEXT NOT NULL DEFAULT '[]',
+                    enemy_bans_json TEXT NOT NULL DEFAULT '[]',
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS team_presets (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    role_pools TEXT NOT NULL,
+                    notes TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
             self._migrate_schema(conn)
@@ -123,6 +152,27 @@ class LocalStore:
         if "ui_settings" not in cols:
             conn.execute(
                 "ALTER TABLE user_profile ADD COLUMN ui_settings TEXT NOT NULL DEFAULT '{}'"
+            )
+
+        draft_cols = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(team_draft)").fetchall()
+        }
+        if "ally_side" not in draft_cols:
+            conn.execute(
+                "ALTER TABLE team_draft ADD COLUMN ally_side TEXT NOT NULL DEFAULT 'blue'"
+            )
+        if "ally_team_id" not in draft_cols:
+            conn.execute("ALTER TABLE team_draft ADD COLUMN ally_team_id TEXT")
+        if "enemy_team_id" not in draft_cols:
+            conn.execute("ALTER TABLE team_draft ADD COLUMN enemy_team_id TEXT")
+        if "ally_bans_json" not in draft_cols:
+            conn.execute(
+                "ALTER TABLE team_draft ADD COLUMN ally_bans_json TEXT NOT NULL DEFAULT '[]'"
+            )
+        if "enemy_bans_json" not in draft_cols:
+            conn.execute(
+                "ALTER TABLE team_draft ADD COLUMN enemy_bans_json TEXT NOT NULL DEFAULT '[]'"
             )
 
     def _seed_defaults(self, conn: sqlite3.Connection) -> None:
@@ -170,6 +220,20 @@ class LocalStore:
                     to_json_str(UiSettings().model_dump()),
                     now,
                 ),
+            )
+
+        draft_row = conn.execute("SELECT id FROM team_draft WHERE id = 1").fetchone()
+        if draft_row is None:
+            empty_side = {role: None for role in ROLES}
+            conn.execute(
+                """
+                INSERT INTO team_draft (
+                    id, my_role, ally_side, ally_team_id, enemy_team_id,
+                    ally_json, enemy_json, ally_bans_json, enemy_bans_json, updated_at
+                )
+                VALUES (1, 'MID', 'blue', NULL, NULL, ?, ?, '[]', '[]', ?)
+                """,
+                (to_json_str(empty_side), to_json_str(empty_side), now),
             )
 
     # --- Matchups CRUD ---
@@ -576,3 +640,259 @@ class LocalStore:
                 # 削除したのがアクティブキーだった場合、他キーがあれば勝手に切り替えずモードを戻す
                 self._set_meta(conn, "api_key_mode", "env" if (env_key or "").strip() else "none")
         return self.list_api_keys(env_key=env_key)
+
+    # --- Team Presets (最大10チームのロール別得意プール登録) ---
+
+    @staticmethod
+    def _normalize_team_pools(raw: dict[str, list[str]] | None) -> dict[str, list[str]]:
+        normalized: dict[str, list[str]] = {role: [] for role in ROLES}
+        if not raw:
+            return normalized
+        for role in ROLES:
+            seen: set[str] = set()
+            clean: list[str] = []
+            for item in raw.get(role, []):
+                val = str(item or "").strip().lower()
+                if val and val not in seen:
+                    seen.add(val)
+                    clean.append(val)
+                    if len(clean) >= MAX_TEAM_ROLE_POOL:
+                        break
+            normalized[role] = clean
+        return normalized
+
+    def _row_to_team_preset(self, row: sqlite3.Row) -> TeamPreset:
+        return TeamPreset(
+            id=row["id"],
+            name=row["name"],
+            role_pools=self._normalize_team_pools(json.loads(row["role_pools"])),
+            notes=row["notes"],
+            updated_at=row["updated_at"],
+        )
+
+    def list_team_presets(self) -> list[TeamPreset]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM team_presets ORDER BY created_at ASC, id ASC"
+            ).fetchall()
+        return [self._row_to_team_preset(r) for r in rows]
+
+    def get_team_preset(self, team_id: str) -> TeamPreset | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM team_presets WHERE id = ?", (team_id,)
+            ).fetchone()
+        return self._row_to_team_preset(row) if row else None
+
+    def create_team_preset(self, payload: TeamPresetUpsert) -> TeamPreset:
+        name = payload.name.strip()
+        if not name:
+            raise ValueError("チーム名を入力してください。")
+        pools = self._normalize_team_pools(payload.role_pools)
+        now = utc_now_iso()
+        team_id = f"team_{uuid.uuid4().hex[:10]}"
+        with self._connect() as conn:
+            cnt = conn.execute("SELECT COUNT(*) AS cnt FROM team_presets").fetchone()["cnt"]
+            if int(cnt) >= MAX_TEAM_PRESETS:
+                raise ValueError(f"チーム登録は最大 {MAX_TEAM_PRESETS} チームまでです。")
+            conn.execute(
+                """
+                INSERT INTO team_presets (id, name, role_pools, notes, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (team_id, name, to_json_str(pools), payload.notes.strip(), now, now),
+            )
+        return self.get_team_preset(team_id)  # type: ignore[return-value]
+
+    def update_team_preset(self, team_id: str, payload: TeamPresetUpsert) -> TeamPreset | None:
+        name = payload.name.strip()
+        if not name:
+            raise ValueError("チーム名を入力してください。")
+        pools = self._normalize_team_pools(payload.role_pools)
+        now = utc_now_iso()
+        with self._connect() as conn:
+            exists = conn.execute(
+                "SELECT id FROM team_presets WHERE id = ?", (team_id,)
+            ).fetchone()
+            if not exists:
+                return None
+            conn.execute(
+                """
+                UPDATE team_presets
+                SET name = ?, role_pools = ?, notes = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (name, to_json_str(pools), payload.notes.strip(), now, team_id),
+            )
+        return self.get_team_preset(team_id)
+
+    def delete_team_preset(self, team_id: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM team_presets WHERE id = ?", (team_id,))
+            if cur.rowcount == 0:
+                return False
+            # 削除したチームが現在のドラフトに紐づいていた場合は解除する
+            conn.execute(
+                "UPDATE team_draft SET ally_team_id = NULL WHERE ally_team_id = ?",
+                (team_id,),
+            )
+            conn.execute(
+                "UPDATE team_draft SET enemy_team_id = NULL WHERE enemy_team_id = ?",
+                (team_id,),
+            )
+        return True
+
+    def upsert_team_slot(self, slot_number: int, role_pools: dict[str, list[str]]) -> TeamPreset:
+        """番号 1〜10 固定ID（slot_1..slot_10）でチーム編成を保存（Upsert）する。"""
+        if not (1 <= slot_number <= MAX_TEAM_PRESETS):
+            raise ValueError(f"チーム番号は 1〜{MAX_TEAM_PRESETS} の範囲で指定してください。")
+        team_id = f"slot_{slot_number}"
+        name = f"チーム{slot_number}"
+        pools = self._normalize_team_pools(role_pools)
+        now = utc_now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO team_presets (id, name, role_pools, notes, created_at, updated_at)
+                VALUES (?, ?, ?, '', ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    role_pools = excluded.role_pools,
+                    updated_at = excluded.updated_at
+                """,
+                (team_id, name, to_json_str(pools), now, now),
+            )
+        return self.get_team_preset(team_id)  # type: ignore[return-value]
+
+    # --- Team Draft (5v5 チーム編成・BAN・サイドの永続化) ---
+
+    @staticmethod
+    def _normalize_draft_side(
+        raw: dict[str, str | None] | None,
+        base: dict[str, str | None] | None = None,
+    ) -> dict[str, str | None]:
+        result: dict[str, str | None] = {role: None for role in ROLES}
+        if base:
+            for role in ROLES:
+                val = base.get(role)
+                result[role] = str(val).strip().lower() if val and str(val).strip() else None
+        if raw:
+            for role in ROLES:
+                if role in raw:
+                    val = raw[role]
+                    result[role] = str(val).strip().lower() if val and str(val).strip() else None
+        return result
+
+    @staticmethod
+    def _normalize_bans(raw: list[str] | None) -> list[str]:
+        if not raw:
+            return []
+        seen: set[str] = set()
+        clean: list[str] = []
+        for item in raw:
+            val = str(item or "").strip().lower()
+            if val and val not in seen:
+                seen.add(val)
+                clean.append(val)
+                if len(clean) >= MAX_BANS_PER_SIDE:
+                    break
+        return clean
+
+    def get_draft(self) -> TeamDraft:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM team_draft WHERE id = 1").fetchone()
+        if row is None:
+            return TeamDraft(updated_at=utc_now_iso())
+        my_role = row["my_role"] if row["my_role"] in ROLES else "MID"
+        ally_side = row["ally_side"] if row["ally_side"] in ("blue", "red") else "blue"
+        return TeamDraft(
+            my_role=my_role,
+            ally_side=ally_side,
+            ally_team_id=row["ally_team_id"],
+            enemy_team_id=row["enemy_team_id"],
+            ally=self._normalize_draft_side(json.loads(row["ally_json"])),
+            enemy=self._normalize_draft_side(json.loads(row["enemy_json"])),
+            ally_bans=self._normalize_bans(json.loads(row["ally_bans_json"] or "[]")),
+            enemy_bans=self._normalize_bans(json.loads(row["enemy_bans_json"] or "[]")),
+            updated_at=row["updated_at"],
+        )
+
+    def update_draft(self, update: TeamDraftUpdate) -> TeamDraft:
+        current = self.get_draft()
+        fields = update.model_fields_set
+        my_role = update.my_role or current.my_role
+        ally_side = update.ally_side or current.ally_side
+        ally_team_id = (
+            update.ally_team_id if "ally_team_id" in fields else current.ally_team_id
+        )
+        enemy_team_id = (
+            update.enemy_team_id if "enemy_team_id" in fields else current.enemy_team_id
+        )
+        ally = (
+            self._normalize_draft_side(update.ally, current.ally)
+            if update.ally is not None
+            else current.ally
+        )
+        enemy = (
+            self._normalize_draft_side(update.enemy, current.enemy)
+            if update.enemy is not None
+            else current.enemy
+        )
+        ally_bans = (
+            self._normalize_bans(update.ally_bans)
+            if update.ally_bans is not None
+            else current.ally_bans
+        )
+        enemy_bans = (
+            self._normalize_bans(update.enemy_bans)
+            if update.enemy_bans is not None
+            else current.enemy_bans
+        )
+        now = utc_now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO team_draft (
+                    id, my_role, ally_side, ally_team_id, enemy_team_id,
+                    ally_json, enemy_json, ally_bans_json, enemy_bans_json, updated_at
+                )
+                VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    my_role = excluded.my_role,
+                    ally_side = excluded.ally_side,
+                    ally_team_id = excluded.ally_team_id,
+                    enemy_team_id = excluded.enemy_team_id,
+                    ally_json = excluded.ally_json,
+                    enemy_json = excluded.enemy_json,
+                    ally_bans_json = excluded.ally_bans_json,
+                    enemy_bans_json = excluded.enemy_bans_json,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    my_role,
+                    ally_side,
+                    ally_team_id,
+                    enemy_team_id,
+                    to_json_str(ally),
+                    to_json_str(enemy),
+                    to_json_str(ally_bans),
+                    to_json_str(enemy_bans),
+                    now,
+                ),
+            )
+        return self.get_draft()
+
+    def reset_draft(self, *, my_role: str | None = None) -> TeamDraft:
+        current = self.get_draft()
+        empty = {role: None for role in ROLES}
+        return self.update_draft(
+            TeamDraftUpdate(
+                my_role=my_role if my_role in ROLES else current.my_role,  # type: ignore[arg-type]
+                ally_team_id=None,
+                enemy_team_id=None,
+                ally=empty,
+                enemy=empty,
+                ally_bans=[],
+                enemy_bans=[],
+            )
+        )

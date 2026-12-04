@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Noto+Sans+JP:wght@400;500;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/styles.css?v=0.6.0">
 </head>
 <body>
   <header class="hextech-header">
@@ -33,18 +33,24 @@
     </div>
   </header>
 
-  <!-- ロール別ピックプール & 定番対面コントロールバー（完全0トークン操作） -->
+  <!-- ロール別持ちチャンプ / 5v5 チーム編成コントロールバー（完全0トークン操作） -->
   <section class="role-deck">
     <div class="role-tabs-row">
-      <div class="role-tabs" id="role-tabs" role="tablist" aria-label="ロール切替">
-        <button type="button" class="role-tab" data-role="TOP">TOP</button>
-        <button type="button" class="role-tab" data-role="JG">JG</button>
-        <button type="button" class="role-tab active" data-role="MID">MID</button>
-        <button type="button" class="role-tab" data-role="BOT">BOT</button>
-        <button type="button" class="role-tab" data-role="SUP">SUP</button>
+      <div class="deck-top-left">
+        <div class="seg-group deck-mode-tabs" id="deck-mode-tabs" role="tablist" aria-label="上部バー表示切替">
+          <button type="button" class="seg-btn active" data-deck-mode="pool">📋 持ちチャンプ / 定番対面</button>
+          <button type="button" class="seg-btn" data-deck-mode="draft">⚔️ チーム編成 (5v5)</button>
+        </div>
+        <div class="role-tabs" id="role-tabs" role="tablist" aria-label="ロール切替">
+          <button type="button" class="role-tab" data-role="TOP">TOP</button>
+          <button type="button" class="role-tab" data-role="JG">JG</button>
+          <button type="button" class="role-tab active" data-role="MID">MID</button>
+          <button type="button" class="role-tab" data-role="BOT">BOT</button>
+          <button type="button" class="role-tab" data-role="SUP">SUP</button>
+        </div>
       </div>
 
-      <div class="search-controls">
+      <div class="search-controls" id="pool-search-controls">
         <div class="search-box-wrap">
           <input
             id="champion-search"
@@ -61,9 +67,18 @@
           ＋ 定番対面に追加
         </button>
       </div>
+
+      <div class="draft-controls hidden" id="draft-top-controls">
+        <button type="button" id="btn-open-draft-window" class="btn-primary" title="チーム編成を別ウィンドウで開いて編集します（リアルタイム同期）">
+          🪟 別ウィンドウで編成
+        </button>
+        <button type="button" id="btn-reset-draft-inline" class="btn-danger-ghost" title="次の試合用に自チーム・敵チームの全10枠をクリア">
+          🗑️ 編成を全クリア
+        </button>
+      </div>
     </div>
 
-    <div class="deck-strips">
+    <div class="deck-strips" id="pool-deck-strips">
       <div class="deck-group deck-pool">
         <div class="deck-label">
           <div class="deck-label-main">
@@ -97,11 +112,42 @@
         </div>
         <div class="deck-right-actions">
           <div class="pool-picker-wrap">
+            <button type="button" id="btn-preset-opponents" class="btn-wrap-toggle" title="各レーンの高ピック率・定番チャンピオンを一括追加またはリセット">⭐ 定番を補充</button>
+            <div id="preset-opponents-menu" class="pool-picker-menu hidden"></div>
+          </div>
+          <div class="pool-picker-wrap">
             <button type="button" id="btn-pick-from-pool" class="btn-wrap-toggle" title="自分の持ちチャンプから定番対面を選択・追加">＋ 持ちチャンプから</button>
             <div id="pool-picker-menu" class="pool-picker-menu hidden"></div>
           </div>
           <button type="button" id="btn-wrap-opponents" class="btn-wrap-toggle" title="全表示（折り返し）と1行表示を切替">全表示</button>
         </div>
+      </div>
+    </div>
+
+    <!-- 5v5 チーム編成モード時の2段バー（自チーム5枠 / 敵チーム5枠） -->
+    <div class="deck-strips hidden" id="draft-deck-strips">
+      <div class="deck-group deck-pool">
+        <div class="deck-label">
+          <div class="deck-label-main">
+            <span class="deck-tag pool-tag">🔵 自チーム</span>
+            <span id="draft-ally-count" class="deck-count">0/5</span>
+          </div>
+          <small>クリックで1v1比較の自軍に選択</small>
+        </div>
+        <div id="draft-ally-bar" class="draft-inline-slots"></div>
+        <button type="button" id="btn-edit-draft-ally" class="btn-wrap-toggle" title="別ウィンドウで編成を編集">編集</button>
+      </div>
+
+      <div class="deck-group deck-opponents">
+        <div class="deck-label">
+          <div class="deck-label-main">
+            <span class="deck-tag opp-tag">🔴 敵チーム</span>
+            <span id="draft-enemy-count" class="deck-count">0/5</span>
+          </div>
+          <small>クリックで対策＆同レーン1v1表示</small>
+        </div>
+        <div id="draft-enemy-bar" class="draft-inline-slots"></div>
+        <button type="button" id="btn-edit-draft-enemy" class="btn-wrap-toggle" title="別ウィンドウで編成を編集">編集</button>
       </div>
     </div>
   </section>
@@ -334,6 +380,6 @@
     </div>
   </div>
 
-  <script type="module" src="/app.js"></script>
+  <script type="module" src="/app.js?v=0.6.0"></script>
 </body>
 </html>

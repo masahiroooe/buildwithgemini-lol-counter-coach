@@ -18,13 +18,18 @@ from google.genai import types
 from pydantic import BaseModel
 
 from app.coach.analyzer import compress_champion_context
-from app.coach.prompts import CUSTOM_ADVICE_SYSTEM_PROMPT, MATCHUP_SYSTEM_PROMPT
+from app.coach.prompts import (
+    CUSTOM_ADVICE_SYSTEM_PROMPT,
+    DRAFT_STRATEGY_SYSTEM_PROMPT,
+    MATCHUP_SYSTEM_PROMPT,
+)
 from app.config import AppConfig
 from app.data.store import LocalStore
 from app.errors import AIUnavailableError, AppError, execute_with_retry
 from app.models import (
     ChampionDetail,
     CoachAdviceStructured,
+    DraftStrategyStructured,
     MatchupGenerationPayload,
     MatchupRecord,
 )
@@ -207,6 +212,7 @@ class GeminiCoachService:
         opponent: ChampionDetail | None = None,
         my_champion: ChampionDetail | None = None,
         existing_matchup: MatchupRecord | None = None,
+        draft_context: str = "",
         rank_tier: str = "",
         use_web_search: bool = False,
     ) -> tuple[CoachAdviceStructured, TokenCounts]:
@@ -217,6 +223,8 @@ class GeminiCoachService:
         ]
         if rank_tier:
             context_lines.append(f"ランク帯: {rank_tier}")
+        if draft_context:
+            context_lines.append(draft_context)
         if opponent:
             context_lines.append(f"対面: {compress_champion_context(opponent)}")
         if my_champion:
@@ -241,5 +249,48 @@ class GeminiCoachService:
             system_prompt=CUSTOM_ADVICE_SYSTEM_PROMPT,
             user_prompt="\n".join(context_lines),
             schema=CoachAdviceStructured,
+            use_web_search=use_web_search,
+        )
+
+    def generate_draft_strategy(
+        self,
+        *,
+        patch_version: str,
+        ally_side: str,
+        ally_team_name: str,
+        enemy_team_name: str,
+        ally_pools_text: str,
+        enemy_pools_text: str,
+        ally_picks_text: str,
+        enemy_picks_text: str,
+        ally_bans_text: str,
+        enemy_bans_text: str,
+        local_summary_lines: list[str],
+        use_web_search: bool = False,
+    ) -> tuple[DraftStrategyStructured, TokenCounts]:
+        """5v5ドラフト（Blue/Red・両チームプール・BAN状況）からBAN/Pick戦略と拡張チャンプを1往復で生成する。"""
+        side_label = "Blue（先攻: B1 / B2-B3 / B4-B5）" if ally_side == "blue" else "Red（後攻: R1-R2 / R3 / R4-R5）"
+        lines = [
+            f"パッチ: {patch_version}",
+            f"自チームサイド: {side_label}",
+            f"自チーム名: {ally_team_name}",
+            f"自チーム得意プール: {ally_pools_text}",
+            f"自チーム現在Pick: {ally_picks_text}",
+            f"自チームBAN済: {ally_bans_text}",
+            f"敵チーム名: {enemy_team_name}",
+            f"敵チーム得意プール: {enemy_pools_text}",
+            f"敵チーム現在Pick: {enemy_picks_text}",
+            f"敵チームBAN済: {enemy_bans_text}",
+        ]
+        if local_summary_lines:
+            lines.append("事前分析メモ: " + " / ".join(local_summary_lines))
+        if use_web_search:
+            lines.append(f"Patch {patch_version} の最新プロ・高レートドラフト傾向も踏まえよ。")
+
+        return self._call_structured(
+            purpose="draft_strategy",
+            system_prompt=DRAFT_STRATEGY_SYSTEM_PROMPT,
+            user_prompt="\n".join(lines),
+            schema=DraftStrategyStructured,
             use_web_search=use_web_search,
         )

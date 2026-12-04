@@ -28,6 +28,11 @@ class AppConfig:
     ddragon_timeout_sec: float = float(os.environ.get("DDRAGON_TIMEOUT_SEC", "6.0"))
     host: str = os.environ.get("HOST", "127.0.0.1")
     port: int = int(os.environ.get("PORT", "8080"))
+    # 分離起動モード用（未設定なら同一プロセス内で直接呼び出し）
+    catalog_service_url: str | None = os.environ.get("CATALOG_SERVICE_URL") or None
+    profile_service_url: str | None = os.environ.get("PROFILE_SERVICE_URL") or None
+    draft_service_url: str | None = os.environ.get("DRAFT_SERVICE_URL") or None
+    coach_service_url: str | None = os.environ.get("COACH_SERVICE_URL") or None
 
     @property
     def db_path(self) -> Path:
@@ -52,4 +57,8 @@ def load_config() -> AppConfig:
         ddragon_timeout_sec=float(os.environ.get("DDRAGON_TIMEOUT_SEC", "6.0")),
         host=os.environ.get("HOST", "127.0.0.1"),
         port=int(os.environ.get("PORT", "8080")),
+        catalog_service_url=os.environ.get("CATALOG_SERVICE_URL") or None,
+        profile_service_url=os.environ.get("PROFILE_SERVICE_URL") or None,
+        draft_service_url=os.environ.get("DRAFT_SERVICE_URL") or None,
+        coach_service_url=os.environ.get("COACH_SERVICE_URL") or None,
     )

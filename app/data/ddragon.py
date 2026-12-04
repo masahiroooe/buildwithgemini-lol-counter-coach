@@ -13,6 +13,7 @@ from typing import Any
 
 from app.config import DEFAULT_FALLBACK_PATCH
 from app.data.champion_resolver import BUILTIN_PROPER_IDS, ChampionResolver
+from app.data.champion_roles import get_champion_roles
 from app.models import (
     ChampionDetail,
     ChampionStats,
@@ -209,14 +210,16 @@ class DataDragonClient:
         items: list[ChampionSummary] = []
         if data:
             for ddragon_id, info in data.items():
+                cid = ddragon_id.lower()
                 items.append(
                     ChampionSummary(
-                        id=ddragon_id.lower(),
+                        id=cid,
                         ddragon_id=ddragon_id,
                         name_ja=str(info.get("name", ddragon_id)),
                         title_ja=str(info.get("title", "")),
                         icon_url=self.icon_url(ddragon_id, patch),
                         splash_url=self.splash_url(ddragon_id),
+                        roles=get_champion_roles(cid, info.get("tags")),
                     )
                 )
         else:
@@ -232,6 +235,7 @@ class DataDragonClient:
                         title_ja="",
                         icon_url=self.icon_url(proper, patch),
                         splash_url=self.splash_url(proper),
+                        roles=get_champion_roles(cid),
                     )
                 )
 
@@ -251,6 +255,7 @@ class DataDragonClient:
             title_ja=str(info.get("title", "")),
             icon_url=self.icon_url(proper, patch),
             splash_url=self.splash_url(proper),
+            roles=get_champion_roles(cid, info.get("tags")),
         )
 
     def _load_or_fetch_detail_raw(
