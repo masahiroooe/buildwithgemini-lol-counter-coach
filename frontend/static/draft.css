@@ -723,7 +723,7 @@ body.draft-workspace-body {
   font-weight: 700;
 }
 
-/* Per-Lane Multi-Champ Pool Chips (up to 5) */
+/* Per-Lane Multi-Champ Pool Chips (up to 10) */
 .slot-pool-row {
   display: flex;
   flex-wrap: wrap;

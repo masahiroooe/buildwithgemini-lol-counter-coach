@@ -430,6 +430,18 @@ def test_numbered_ten_team_slots_and_champion_roles(tmp_path: Path) -> None:
     assert applied_enemy["enemy"]["TOP"] == "aatrox"
     assert applied_enemy["enemy"]["MID"] == "ahri"
 
+    # 1ロール最大10体まで保存でき、11体目以降は10体で上限適用されること
+    eleven_champs = [
+        "ahri", "yasuo", "yone", "zed", "akali", "syndra",
+        "orianna", "vex", "lux", "viktor", "sylas",
+    ]
+    saved_ten = client.put(
+        "/api/teams/slots/4",
+        json={"role_pools": {"MID": eleven_champs}},
+    ).json()
+    assert len(saved_ten["role_pools"]["MID"]) == 10
+    assert saved_ten["role_pools"]["MID"][-1] == "viktor"
+
 
 
 def test_standalone_microservices_and_gateway_http_proxy(tmp_path: Path) -> None:

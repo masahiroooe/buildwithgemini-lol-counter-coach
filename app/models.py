@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 RoleType = Literal["TOP", "JG", "MID", "BOT", "SUP"]
 DraftSide = Literal["blue", "red"]
 MAX_TEAM_PRESETS = 10
-MAX_TEAM_ROLE_POOL = 5
+MAX_TEAM_ROLE_POOL = 10
 MAX_BANS_PER_SIDE = 5
 MatchupSource = Literal["seed", "user", "ai"]
 FreshnessStatus = Literal["fresh", "stale", "seed", "changed", "missing"]
@@ -230,7 +230,7 @@ class MatchupGenerationPayload(BaseModel):
 
 
 class TeamPreset(BaseModel):
-    """登録済みチーム（最大10チーム・ロール別得意プール1〜5体）。"""
+    """登録済みチーム（最大10チーム・ロール別得意プール1〜10体）。"""
 
     id: str
     name: str

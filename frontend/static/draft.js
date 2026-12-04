@@ -2,7 +2,7 @@
  * 5v5 チーム編成 & BAN/Pick 戦略ワークスペース（draft.html）。
  * - 4カラム構成: [左: 全チャンピオン一覧] | [中央: 自チーム & 敵チーム + 下: 選択レーン持ちチャンプ] | [右: 2タブ戦略パネル]
  * - 各チーム上部に 1〜10 ラジオボタン・保存/戻すボタン・Blue/Redサイド色連動・スクエアBAN5枠
- * - 各レーン最大5体（先頭が★主力）: ドラッグ＆ドロップで追加・枠間入替/移動・枠外ドラッグで削除
+ * - 各レーン最大10体（先頭が★主力）: ドラッグ＆ドロップで追加・枠間入替/移動・枠外ドラッグで削除
  * - BroadcastChannel + localStorage でメイン画面と自動同期
  */
 
@@ -17,7 +17,7 @@ import { el } from "/renderer.js?v=0.9.0";
 
 const MAX_SLOTS = 10;
 const MAX_BANS = 5;
-const MAX_ROLE_POOL = 5;
+const MAX_ROLE_POOL = 10;
 
 const syncChannel =
   typeof BroadcastChannel !== "undefined" ? new BroadcastChannel(SYNC_CHANNEL_NAME) : null;
